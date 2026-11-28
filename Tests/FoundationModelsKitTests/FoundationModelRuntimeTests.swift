@@ -261,6 +261,63 @@ struct FoundationModelRuntimeTests {
     #expect(entries.count == 1)
   }
 
+  @Test("Clearing during overflow recovery discards the pending summary", arguments: [true, false])
+  @MainActor
+  func clearDiscardsPendingOverflowSummary(summarySucceeds: Bool) async {
+    let engine = FoundationModelConversationEngine(
+      configuration: FoundationModelConversationConfiguration(
+        baseInstructions: "Answer briefly.",
+        summaryInstructions: "Summarize.",
+        summaryPromptPreamble: "Summary:",
+        conversationUserLabel: "User:",
+        conversationAssistantLabel: "Assistant:",
+        continuationNote: "Continue.",
+        overflowResetMessage: "The conversation was reset."
+      )
+    )
+    let summaryProbe = RetryProbe()
+    let (summaryRelease, release) = AsyncStream<Void>.makeStream()
+    var responseCallCount = 0
+
+    engine.responseOverride = { _, _ in
+      responseCallCount += 1
+      guard responseCallCount == 1 else {
+        throw FoundationModelsKitError.invalidRequest("Unexpected response retry")
+      }
+      throw LanguageModelSession.GenerationError.exceededContextWindowSize(
+        .init(debugDescription: "Test context overflow")
+      )
+    }
+    engine.conversationSummaryOverride = {
+      await summaryProbe.markStarted()
+      for await _ in summaryRelease {}
+      guard summarySucceeds else {
+        throw FoundationModelsKitError.invalidRequest("Test summary failure")
+      }
+      return FoundationModelConversationSummary(
+        summary: "Context from the previous session.",
+        keyTopics: [],
+        userPreferences: []
+      )
+    }
+
+    let responseTask = Task { @MainActor in
+      try await engine.sendMessage("Trigger overflow")
+    }
+    await summaryProbe.waitUntilStarted()
+    engine.clear()
+    let clearedSession = engine.session
+    release.finish()
+
+    await #expect(throws: CancellationError.self) {
+      try await responseTask.value
+    }
+    #expect(responseCallCount == 1)
+    #expect(engine.session === clearedSession)
+    #expect(engine.sessionCount == 1)
+    #expect(!engine.isSummarizing)
+  }
+
   @Test("Overflow one-shot retry remains cancellable")
   @MainActor
   func overflowOneShotRetryRemainsCancellable() async {
