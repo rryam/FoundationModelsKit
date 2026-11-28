@@ -32,6 +32,7 @@ public final class FoundationModelConversationEngine {
     private let adapterURL: URL?
     private var activeStreamingTask: Task<String, Error>?
     private var activeResponseID: UUID?
+    private var sessionResetID = UUID()
     #if DEBUG
     var conversationSummaryOverride: (() async throws -> FoundationModelConversationSummary)?
     var responseOverride: ((String, FoundationModelGenerationOptions?) async throws -> String)?
@@ -287,6 +288,7 @@ private extension FoundationModelConversationEngine {
     }
     func resetSession() {
         cancelActiveResponse()
+        sessionResetID = UUID()
         sessionCount = 1
         currentTokenCount = 0
         currentTokenUsage = nil
@@ -539,21 +541,28 @@ private extension FoundationModelConversationEngine {
         responseMode: ResponseMode,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
+        let resetID = sessionResetID
         isSummarizing = true
         notifyStateChange()
 
         defer {
-            isSummarizing = false
-            notifyStateChange()
+            if sessionResetID == resetID {
+                isSummarizing = false
+                notifyStateChange()
+            }
         }
 
+        guard sessionResetID == resetID else { throw CancellationError() }
         do {
             let summary = try await generateConversationSummary()
+            guard sessionResetID == resetID else { throw CancellationError() }
             applyRecoveredConversationSummary(summary)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            guard sessionResetID == resetID else { throw CancellationError() }
             createFreshSessionAfterOverflow()
+            guard sessionResetID == resetID else { throw CancellationError() }
 
             if let overflowResetMessage = trimmedOverflowResetMessage() {
                 onPartialResponse?(overflowResetMessage)
@@ -563,6 +572,7 @@ private extension FoundationModelConversationEngine {
             throw error
         }
 
+        guard sessionResetID == resetID else { throw CancellationError() }
         let response: String
         switch responseMode {
         case .streaming:
