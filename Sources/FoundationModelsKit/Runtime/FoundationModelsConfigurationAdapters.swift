@@ -39,13 +39,18 @@ extension FoundationModelGenerationOptions.SamplingMode {
 extension FoundationModelGenerationOptions {
     public var foundationModelsValue: GenerationOptions {
         #if compiler(>=6.4)
-        GenerationOptions(
+        var options = GenerationOptions(
             samplingMode: sampling?.foundationModelsValue,
             temperature: temperature,
             maximumResponseTokens: maximumResponseTokens
         )
+        if toolCallingMode == .disallowed,
+           #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+            options.toolCallingMode = .disallowed
+        }
+        return options
         #else
-        GenerationOptions(
+        return GenerationOptions(
             sampling: sampling?.foundationModelsValue,
             temperature: temperature,
             maximumResponseTokens: maximumResponseTokens

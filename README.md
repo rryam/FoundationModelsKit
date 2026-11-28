@@ -219,6 +219,17 @@ let answer = try await engine.sendMessage("What does Sendable protect?")
 print(answer)
 ```
 
+With Xcode 27 on iOS 27 or macOS 27, pass `toolCallingMode: .disallowed` to answer from
+the current conversation without invoking any configured tools for that request.
+
+```swift
+let options = try FoundationModelGenerationOptions(toolCallingMode: .disallowed)
+let answer = try await engine.sendMessage("Summarize what we already know.", generationOptions: options)
+```
+
+Constructing or decoding explicit tool-disallowed options throws on unsupported
+toolchains or runtimes. Omitting the option keeps the model's default tool behavior.
+
 ### Error Projection
 
 Foundation Models errors change across SDK generations. `FoundationModelErrorProjection` maps framework errors into stable categories for logs, CLIs, UI, and benchmark reports.
