@@ -3,7 +3,7 @@
 //  FoundationModelsTools
 //
 //  Token counting and context window management utilities for Foundation Models transcripts.
-//  Uses the package's calibrated character-ratio estimator.
+//  Uses the package's calibrated per-character estimator.
 //
 
 import Foundation
@@ -11,14 +11,35 @@ import FoundationModels
 
 // MARK: - Constants
 
-/// Empirically calibrated: approximately 4.75 characters per token
-/// Based on xctrace Foundation Models instrument measurements across diverse test cases.
-/// Input: ~4.8 chars/token, Output: ~4.7 chars/token, Balanced: 4.75 chars/token
+/// Plain English text averages about 4.75 characters per token.
 private let charactersPerToken = 4.75
 
 /// Conservative estimation: Apple's original guidance of 4.5 characters per token
 /// Use this for critical token budgets to avoid context overflow
 private let conservativeCharactersPerToken = 4.5
+
+private extension Unicode.Scalar {
+  /// Average token cost, fitted to `SystemLanguageModel.tokenCount(for:)` on samples in 15 languages,
+  /// JSON, code and identifiers.
+  var estimatedTokens: Double {
+    switch value {
+    case _ where properties.numericType == .decimal: 1 // Digits of any script
+    case 0x20, 0x41...0x5A, 0x61...0x7A: 1 / charactersPerToken // Space and ASCII letters
+    case ..<0x80: 0.7 // ASCII punctuation and line breaks
+    case ..<0x250, 0x1E00..<0x1F00: 0.9 // Accented Latin letters
+    case 0x400..<0x530, 0x900..<0xE00: 0.3 // Cyrillic and Indic scripts
+    case 0x3040..<0x3100: 0.4 // Kana
+    case 0x3400..<0xA000: 0.85 // Han
+    case 0xAC00..<0xD7A4: 0.72 // Hangul
+    case ..<0x2000: 0.45 // Greek, Hebrew, Arabic, Thai and other alphabets
+    default: 1 // Symbols, emoji and full-width punctuation
+    }
+  }
+}
+
+private func estimatedTokenSum(for text: String) -> Double {
+  text.unicodeScalars.reduce(0) { $0 + $1.estimatedTokens }
+}
 
 /// Safety buffer multiplier for conservative token estimates (25%)
 private let safetyBufferMultiplier = 0.25
@@ -93,6 +114,12 @@ extension Transcript.Entry {
       return reasoning.segments.totalEstimatedTokenCount + toolOutputOverheadTokens
     #endif
 
+    #if canImport(FoundationModels, _version: 2.1.14)
+    case .data:
+      // Apple's tokenizer adds nothing for a data entry, whatever its size.
+      return 0
+    #endif
+
     @unknown default:
       // Return 0 for unknown entry types to avoid crashes
       return 0
@@ -104,8 +131,8 @@ extension Transcript.Segment {
   /// Estimates the token count for this transcript segment.
   ///
   /// Calculates tokens based on segment type:
-  /// - Text segments: Character count divided by the calibrated ratio
-  /// - Structured segments: JSON representation length divided by the calibrated ratio
+  /// - Text segments: Estimate for the text
+  /// - Structured segments: Estimate for the JSON representation
   ///
   /// Uses the package's calibrated estimate.
   public var estimatedTokenCount: Int {
@@ -190,7 +217,7 @@ extension Transcript {
   ///
   /// This method implements a sliding window approach:
   /// 1. Includes the first instructions entry (if present and it fits within the budget)
-  /// 2. Adds the most recent entries that fit within the budget
+  /// 2. Adds the most recent whole turns that fit within the budget
   /// 3. Preserves conversation recency while respecting token limits
   ///
   /// - Parameter budget: The maximum number of tokens allowed
@@ -220,22 +247,30 @@ extension Transcript {
     }
 
     var tokenCount = instructionTokens
-    var recentEntriesToKeep: [Transcript.Entry] = []
+    var keptEntryCount = 0
+    let conversation = filter { !$0.isInstruction }
 
-    // Iterate backwards through non-instructions and collect what fits in the remaining budget.
-    for entry in self.reversed() {
-      if entry.isInstruction { continue }
-
+    // Iterate backwards through non-instructions and count what fits in the remaining budget.
+    for entry in conversation.reversed() {
       let entryTokens = entry.estimatedTokenCount
       guard tokenCount + entryTokens <= contentBudget else { break }
       tokenCount += entryTokens
-      recentEntriesToKeep.append(entry)
+      keptEntryCount += 1
     }
 
     // Preserve instructions even when they alone exceed the requested budget.
-    var result = firstInstruction.map { [$0] } ?? []
-    result.append(contentsOf: recentEntriesToKeep.reversed())
-    return result
+    return (firstInstruction.map { [$0] } ?? []) + conversation.suffixOfWholeTurns(keptEntryCount)
+  }
+}
+
+extension [Transcript.Entry] {
+  /// Returns up to `maxLength` recent entries, dropping a partial turn left at the start by the cut.
+  func suffixOfWholeTurns(_ maxLength: Int) -> [Transcript.Entry] {
+    guard maxLength < count else { return self }
+    return Array(suffix(maxLength).drop { entry in
+      if case .prompt = entry { return false }
+      return true
+    })
   }
 }
 
@@ -250,15 +285,17 @@ func foundationModelsKitContentBudget(forSafeBudget budget: Int) -> Int {
 
 // MARK: - Token Estimation Utilities
 
-/// Estimates token count from a string using empirically calibrated ratio: 4.75 characters per token.
+/// Estimates token count from a string by adding up an average cost for each kind of character.
 ///
-/// Uses balanced calibration based on xctrace Foundation Models instrument measurements.
+/// Prefer `SystemLanguageModel.tokenCount(for:)`, which is exact, on OS 26.4 and later. The
+/// async `tokenCount(using:)` helpers in this package use it when they can.
 /// For conservative estimates, use `estimateTokensConservative(from:)`.
 ///
 /// - Parameter text: The text to estimate tokens for
 /// - Returns: Estimated token count (minimum 1 for non-empty strings)
 ///
-/// - Note: Actual tokens may vary by ±16% depending on content.
+/// - Note: On the samples it was fitted to, prose, JSON and code land between 20% under and 36% over
+///   Apple's count. Text made mostly of random identifiers, such as UUIDs, can be undercounted by a third.
 ///
 /// Example:
 /// ```swift
@@ -268,13 +305,10 @@ func foundationModelsKitContentBudget(forSafeBudget budget: Int) -> Int {
 public func estimateTokens(from text: String) -> Int {
   guard !text.isEmpty else { return 0 }
 
-  let characterCount = text.count
-  let tokensPerChar = 1.0 / charactersPerToken
-
-  return max(1, Int(ceil(Double(characterCount) * tokensPerChar)))
+  return max(1, Int(estimatedTokenSum(for: text).rounded(.up)))
 }
 
-/// Estimates token count using Apple's conservative guidance: 4.5 characters per token.
+/// Estimates token count using Apple's conservative guidance: 4.5 characters per token of English.
 ///
 /// This overestimates by ~5-10% but ensures you won't exceed context limits.
 /// Recommended for critical token budget management.
@@ -292,16 +326,14 @@ public func estimateTokens(from text: String) -> Int {
 public func estimateTokensConservative(from text: String) -> Int {
   guard !text.isEmpty else { return 0 }
 
-  let characterCount = text.count
-  let tokensPerChar = 1.0 / conservativeCharactersPerToken
-
-  return max(1, Int(ceil(Double(characterCount) * tokensPerChar)))
+  let conservativeRatio = charactersPerToken / conservativeCharactersPerToken
+  return max(1, Int((estimatedTokenSum(for: text) * conservativeRatio).rounded(.up)))
 }
 
 /// Estimates token count from structured content (GeneratedContent) by converting to JSON.
 ///
 /// - Parameter content: The GeneratedContent to estimate tokens for
-/// - Returns: Estimated token count based on JSON representation length
+/// - Returns: Estimated token count of the JSON representation
 ///
 /// Example:
 /// ```swift
@@ -309,9 +341,5 @@ public func estimateTokensConservative(from text: String) -> Int {
 /// let tokens = estimateTokens(from: content)
 /// ```
 public func estimateTokens(from content: GeneratedContent) -> Int {
-  let jsonString = content.jsonString
-  let characterCount = jsonString.count
-  let tokensPerChar = 1.0 / charactersPerToken
-
-  return max(1, Int(ceil(Double(characterCount) * tokensPerChar)))
+  estimateTokens(from: content.jsonString)
 }
