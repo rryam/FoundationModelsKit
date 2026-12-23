@@ -31,12 +31,18 @@ public final class FoundationModelConversationEngine {
     private var sessionInstructions: String
     private var recoveredSummary: FoundationModelConversationSummary?
     private let adapterURL: URL?
-    private var activeStreamingTask: Task<String, Error>?
-    private var activeResponseID: UUID?
+    private var cancelActiveTask: (() -> Void)?
+    private var activeTaskID: UUID?
+    private var runningRequest: (session: LanguageModelSession, transcriptBefore: Transcript)?
+    /// Changes when the conversation is reset or a message is stopped, which ends messages still being sent.
     private var sessionResetID = UUID()
+    private var conversationID = UUID()
+    /// The recovery that `isSummarizing` stands for. A newer message can take it over.
+    private var summarizingOwner: UUID?
     #if DEBUG
     var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
     var summaryContextSizeOverride: Int?
+    var continuedSessionOverride: ((Transcript) -> LanguageModelSession)?
     var responseOverride: ((String, FoundationModelGenerationOptions?) async throws -> String)?
     #endif
 
@@ -154,10 +160,18 @@ public final class FoundationModelConversationEngine {
         recoveredSummary = nil
         resetSession()
     }
+    /// Stops the message being sent, also while the conversation is being trimmed or summarized.
+    /// The message throws `CancellationError`, and its answer isn't delivered later. A reply that is
+    /// already complete stays in the conversation and is still returned, except that a stop at the very
+    /// moment it completes can make the call throw. After a finished summary the conversation stays summarized
+    /// and the stopped message isn't in it, so send that message again. Stopping a running request
+    /// replaces `session` with a new one that holds the conversation up to the stopped message.
     public func cancelActiveResponse() {
-        activeStreamingTask?.cancel()
-        activeStreamingTask = nil
-        activeResponseID = nil
+        let wasPreparing = isSummarizing || isApplyingWindow
+        stopActiveMessage()
+        if leaveStoppedRequest() || wasPreparing {
+            notifyStateChange()
+        }
     }
 
     func applyRecoveredConversationSummary(_ summary: FoundationModelConversationSummary) {
@@ -293,14 +307,96 @@ private extension FoundationModelConversationEngine {
         }
         return trimmed
     }
-    func resetSession() {
-        cancelActiveResponse()
+    func stopActiveMessage() {
         sessionResetID = UUID()
+        isSummarizing = false
+        summarizingOwner = nil
+        isApplyingWindow = false
+        cancelActiveTask?()
+        cancelActiveTask = nil
+        activeTaskID = nil
+    }
+
+    /// Runs one model request that `cancelActiveResponse()` can cancel. A newer request replaces it.
+    func runActiveTask<Success: Sendable>(
+        _ operation: @escaping @MainActor () async throws -> Success
+    ) async throws -> Success {
+        cancelActiveTask?()
+        if leaveStoppedRequest() {
+            let resetID = sessionResetID
+            notifyStateChange()
+            try checkNotReset(since: resetID)
+        }
+        let task = Task<Success, Error> { @MainActor in
+            do {
+                try Task.checkCancellation()
+                let result = try await operation()
+                try Task.checkCancellation()
+                return result
+            } catch {
+                try Task.checkCancellation()
+                throw error
+            }
+        }
+
+        let taskID = UUID()
+        cancelActiveTask = { task.cancel() }
+        activeTaskID = taskID
+        defer {
+            if activeTaskID == taskID {
+                cancelActiveTask = nil
+                activeTaskID = nil
+            }
+        }
+        return try await task.valuePropagatingCancellation()
+    }
+
+    /// Runs a request on the current session, and leaves that session if the request is stopped.
+    func runRequest(_ request: () async throws -> String) async throws -> String {
+        let requestSession = session
+        runningRequest = (requestSession, requestSession.transcript)
+        defer {
+            if runningRequest?.session === requestSession {
+                if !Task.isCancelled {
+                    runningRequest = nil
+                } else if leaveStoppedRequest() {
+                    notifyStateChange()
+                }
+            }
+        }
+        return try await request()
+    }
+
+    /// Continues on a new session, because a stopped request can keep the old one busy. The next request
+    /// on it then fails or loses its turn, on some OS versions even when `isResponding` is false.
+    func leaveStoppedRequest() -> Bool {
+        guard let request = runningRequest else { return false }
+        runningRequest = nil
+        guard request.session === session else { return false }
+        session = makeSession(continuing: request.transcriptBefore)
+        sessionCount += 1
+        return true
+    }
+
+    func makeSession(continuing transcript: Transcript) -> LanguageModelSession {
+        #if DEBUG
+        if let continuedSessionOverride { return continuedSessionOverride(transcript) }
+        #endif
+        return FoundationModelSessionFactory.makeSession(
+            runtime: configuration.modelRuntime,
+            model: model,
+            tools: configuration.tools,
+            transcript: transcript
+        )
+    }
+
+    func resetSession() {
+        stopActiveMessage()
+        runningRequest = nil
+        conversationID = UUID()
         sessionCount = 1
         currentTokenCount = 0
         currentTokenUsage = nil
-        isSummarizing = false
-        isApplyingWindow = false
         session = FoundationModelSessionFactory.makeSession(
             runtime: configuration.modelRuntime,
             model: model,
@@ -372,35 +468,22 @@ private extension FoundationModelConversationEngine {
         generationOptions: FoundationModelGenerationOptions?,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
-        activeStreamingTask?.cancel()
-        let transcriptCountBeforeResponse = session.transcript.count
-        let task = Task<String, Error> { @MainActor [weak self] in
+        try await runActiveTask { [weak self] in
             guard let self else {
                 throw CancellationError()
             }
-            try Task.checkCancellation()
-
-            let latest = try await self.performStreamingResponse(
-                to: prompt,
-                generationOptions: generationOptions,
-                onPartialResponse: onPartialResponse
-            )
-            try Task.checkCancellation()
+            let transcriptCountBeforeResponse = self.session.transcript.count
+            let latest = try await self.runRequest {
+                try await self.performStreamingResponse(
+                    to: prompt,
+                    generationOptions: generationOptions,
+                    onPartialResponse: onPartialResponse
+                )
+            }
             return latest.isEmpty
                 ? self.session.transcript.latestResponseText(after: transcriptCountBeforeResponse)
                 : latest
         }
-
-        let responseID = UUID()
-        activeStreamingTask = task
-        activeResponseID = responseID
-        defer {
-            if activeResponseID == responseID {
-                activeStreamingTask = nil
-                activeResponseID = nil
-            }
-        }
-        return try await task.valuePropagatingCancellation()
     }
 
     func performStreamingResponse(
@@ -435,27 +518,14 @@ private extension FoundationModelConversationEngine {
         to prompt: String,
         generationOptions: FoundationModelGenerationOptions?
     ) async throws -> String {
-        activeStreamingTask?.cancel()
-        let task = Task<String, Error> { @MainActor [weak self] in
+        try await runActiveTask { [weak self] in
             guard let self else {
                 throw CancellationError()
             }
-            try Task.checkCancellation()
-            let response = try await self.respond(to: prompt, generationOptions: generationOptions)
-            try Task.checkCancellation()
-            return response
-        }
-
-        let responseID = UUID()
-        activeStreamingTask = task
-        activeResponseID = responseID
-        defer {
-            if activeResponseID == responseID {
-                activeStreamingTask = nil
-                activeResponseID = nil
+            return try await self.runRequest {
+                try await self.respond(to: prompt, generationOptions: generationOptions)
             }
         }
-        return try await task.valuePropagatingCancellation()
     }
 
     func streamWithGenerationOptions(
@@ -579,11 +649,13 @@ private extension FoundationModelConversationEngine {
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
         try checkNotReset(since: resetID)
+        let owner = UUID()
+        summarizingOwner = owner
         isSummarizing = true
         notifyStateChange()
 
         defer {
-            if sessionResetID == resetID {
+            if sessionResetID == resetID, summarizingOwner == owner, isSummarizing {
                 isSummarizing = false
                 notifyStateChange()
             }
@@ -591,7 +663,13 @@ private extension FoundationModelConversationEngine {
         try checkNotReset(since: resetID)
 
         do {
-            let summary = try await generateConversationSummary(resetID: resetID)
+            let summary = try await runActiveTask { [weak self] in
+                guard let self else {
+                    throw CancellationError()
+                }
+                return try await self.generateConversationSummary(resetID: resetID)
+            }
+            try checkNotReset(since: resetID)
             applyRecoveredConversationSummary(summary)
         } catch is CancellationError {
             throw CancellationError()
@@ -621,13 +699,21 @@ private extension FoundationModelConversationEngine {
             response = try await oneShotResponse(to: userMessage, generationOptions: generationOptions)
         }
 
-        return try await finishTurn(with: response, resetID: resetID)
+        let conversation = conversationID
+        let answer = try await finishTurn(with: response, resetID: resetID)
+        if sessionResetID == resetID, summarizingOwner == owner {
+            isSummarizing = false
+            notifyStateChange()
+        }
+        guard conversationID == conversation else { throw CancellationError() }
+        return answer
     }
 
     func finishTurn(with response: String, resetID: UUID) async throws -> String {
         try checkNotReset(since: resetID)
+        let conversation = conversationID
         await updateTokenCount()
-        try checkNotReset(since: resetID)
+        guard conversationID == conversation else { throw CancellationError() }
         return response
     }
 

@@ -73,7 +73,8 @@ struct FoundationModelConversationEngineTests {
     (isTrimming: true, change: 4, promptCount: 1),
     (isTrimming: false, change: 1, promptCount: 1),
     (isTrimming: false, change: 2, promptCount: 1),
-    (isTrimming: false, change: 3, promptCount: 2)
+    (isTrimming: false, change: 3, promptCount: 2),
+    (isTrimming: false, change: 4, promptCount: 2)
   ])
   func clearInsideStateChange(isTrimming: Bool, change: Int, promptCount: Int) async throws {
     let engine = makeEngine(enableSlidingWindow: isTrimming)
@@ -113,6 +114,148 @@ struct FoundationModelConversationEngineTests {
     #expect(engine.currentTokenCount == 0)
     #expect(!engine.isApplyingWindow)
     #expect(!engine.isSummarizing)
+  }
+
+  @Test("Stopping during a summary ends the message at once and keeps the chat", arguments: StopMethod.allCases)
+  func stopDuringSummary(method: StopMethod) async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    let session = engine.session
+    var prompts: [String] = []
+    let (summaryStarted, continuation) = AsyncStream.makeStream(of: Void.self)
+    engine.conversationSummaryOverride = { _ in
+      continuation.finish()
+      try await Task.sleep(for: .seconds(3))
+      return FoundationModelConversationSummary(summary: "Late summary", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { prompt, _ in
+      prompts.append(prompt)
+      if prompts.count == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "Reply"
+    }
+
+    let message = Task { @MainActor in try await engine.sendMessage("Old question") }
+    for await _ in summaryStarted {}
+    let stopTime = ContinuousClock.now
+    switch method {
+    case .cancelActiveResponse: engine.cancelActiveResponse()
+    case .clear: engine.clear()
+    case .taskCancellation: message.cancel()
+    }
+
+    await #expect(throws: CancellationError.self) { try await message.value }
+    #expect(ContinuousClock.now - stopTime < .seconds(2))
+    #expect(!engine.isSummarizing)
+    #expect((engine.session === session) == (method != .clear))
+    #expect(engine.currentSessionInstructions == "Answer briefly.")
+    #expect(try await engine.sendMessage("New question") == "Reply")
+    #expect(prompts == ["Old question", "New question"])
+  }
+
+  @Test("A replaced summary clears the indicator only when no newer one runs", arguments: [true, false])
+  func replacedSummaryKeepsIndicator(secondSummarizes: Bool) async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    var summaries: [CheckedContinuation<Void, Never>] = []
+    let (started, continuation) = AsyncStream.makeStream(of: Void.self)
+    var events = started.makeAsyncIterator()
+    engine.conversationSummaryOverride = { _ in
+      await withCheckedContinuation {
+        summaries.append($0)
+        continuation.yield()
+      }
+      return FoundationModelConversationSummary(summary: "Summary", keyTopics: [], userPreferences: [])
+    }
+    var overflows = secondSummarizes ? 2 : 1
+    engine.responseOverride = { _, _ in
+      if overflows > 0 {
+        overflows -= 1
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "Reply"
+    }
+
+    let first = Task { @MainActor in try await engine.sendMessage("First") }
+    await events.next()
+    let second = Task { @MainActor in try await engine.sendMessage("Second") }
+    if secondSummarizes {
+      await events.next()
+    } else {
+      #expect(try await second.value == "Reply")
+      #expect(engine.isSummarizing)
+    }
+
+    summaries[0].resume()
+    await #expect(throws: CancellationError.self) { try await first.value }
+    #expect(engine.isSummarizing == secondSummarizes)
+
+    if secondSummarizes {
+      summaries[1].resume()
+      #expect(try await second.value == "Reply")
+    }
+    #expect(!engine.isSummarizing)
+  }
+
+  @Test("Stopping during the final token count still returns the finished reply", arguments: [false, true])
+  func stopDuringFinalTokenCount(afterRecovery: Bool) async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    var overflows = afterRecovery
+    engine.conversationSummaryOverride = { _ in
+      FoundationModelConversationSummary(summary: "Summary", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { _, _ in
+      if overflows {
+        overflows = false
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      engine.onStateChange = {
+        engine.onStateChange = nil
+        engine.cancelActiveResponse()
+      }
+      return "Reply"
+    }
+
+    #expect(try await engine.sendMessage("Question") == "Reply")
+    #expect(engine.onStateChange == nil)
+    #expect(!engine.isSummarizing)
+  }
+
+  @Test("A stopped summary that finishes anyway does not reach the next message")
+  func stoppedSummaryLeavesNextMessageAlone() async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    let session = engine.session
+    var finishSummary: CheckedContinuation<Void, Never>?
+    let (summaryStarted, started) = AsyncStream.makeStream(of: Void.self)
+    engine.conversationSummaryOverride = { _ in
+      await withCheckedContinuation { continuation in
+        finishSummary = continuation
+        started.finish()
+      }
+      return FoundationModelConversationSummary(summary: "Late summary", keyTopics: [], userPreferences: [])
+    }
+    var oldMessage: Task<String, Error>?
+    engine.responseOverride = { prompt, _ in
+      if prompt == "Old question" {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      finishSummary?.resume()
+      _ = await oldMessage?.result
+      try Task.checkCancellation()
+      return "New reply"
+    }
+
+    oldMessage = Task { @MainActor in try await engine.sendMessage("Old question") }
+    for await _ in summaryStarted {}
+    engine.cancelActiveResponse()
+
+    #expect(try await engine.sendMessage("New question") == "New reply")
+    await #expect(throws: CancellationError.self) { try await oldMessage?.value }
+    #expect(engine.session === session)
+    #expect(engine.currentSessionInstructions == "Answer briefly.")
   }
 
   @Test("Recovery splits a conversation larger than the context and carries the summary forward")
@@ -262,6 +405,28 @@ struct FoundationModelConversationEngineTests {
     }
   }
 
+  #if compiler(>=6.3)
+  @Test("Trimming a tool chat uses Apple's count", .enabled(if: SystemLanguageModel.default.isAvailable))
+  @available(iOS 26.4, macOS 26.4, visionOS 26.4, *)
+  func trimmingToolChatUsesExactCount() async throws {
+    let turns = try (0..<12).map(makeToolTurn)
+    let entriesPerTurn = turns[0].count
+    let transcript = Transcript(entries: turns.flatMap { $0 })
+    var turnTokens: [Int] = []
+    for count in 1...turns.count {
+      let entries = Array(transcript.suffix(count * entriesPerTurn))
+      turnTokens.append(try await SystemLanguageModel.default.tokenCount(for: entries))
+    }
+
+    for budget in stride(from: 300, through: 2_100, by: 60) {
+      let contentBudget = foundationModelsKitContentBudget(forSafeBudget: budget)
+      let expectedTurns = turnTokens.filter { $0 <= contentBudget }.count
+      let window = await transcript.entriesWithinTokenBudget(budget, using: .default)
+      #expect(window.count == expectedTurns * entriesPerTurn)
+    }
+  }
+  #endif
+
   @Test("A window that removes nothing keeps the live session")
   func windowWithoutRemovalsKeepsSession() async throws {
     let engine = makeEngine(enableSlidingWindow: true, windowThreshold: 0)
@@ -273,6 +438,10 @@ struct FoundationModelConversationEngineTests {
 
     #expect(engine.session === session)
     #expect(engine.sessionCount == 1)
+  }
+
+  enum StopMethod: CaseIterable, Sendable {
+    case cancelActiveResponse, clear, taskCancellation
   }
 
   enum ClearPoint: CaseIterable, Sendable {
@@ -313,6 +482,24 @@ struct FoundationModelConversationEngineTests {
         windowThreshold: windowThreshold
       )
     )
+  }
+
+  private func makeToolTurn(_ turn: Int) throws -> [Transcript.Entry] {
+    let calls = try (0..<3).map { index in
+      Transcript.ToolCall(
+        id: "call-\(turn)-\(index)",
+        toolName: "lookup",
+        arguments: try GeneratedContent(json: "{\"query\":\"item \(index)\"}")
+      )
+    }
+    let outputs: [Transcript.Entry] = calls.map { call in
+      .toolOutput(.init(id: call.id, toolName: call.toolName, segments: [
+        .text(.init(content: "The clerk copied every name into a second book."))
+      ]))
+    }
+    let prompt = Transcript.Entry.prompt(.init(segments: [.text(.init(content: "Look up three items."))]))
+    let response = Transcript.Entry.response(.init(assetIDs: [], segments: [.text(.init(content: "Done."))]))
+    return [prompt, .toolCalls(.init(calls))] + outputs + [response]
   }
 
   private func makeTurns(_ count: Int) -> [Transcript.Entry] {
