@@ -71,6 +71,12 @@ private let reasoningOverheadTokens = 3
 /// Apple counts a schema at about three quarters of the estimate for its JSON, fitted on seven schemas.
 private let schemaTokenRatio = 0.75
 
+/// Added by every enum value in a schema. Apple counts these values above `schemaTokenRatio`.
+private let schemaEnumValueOverheadTokens = 3.0
+
+/// The most Apple counted for one image in 104 sizes from 32x64 to 4000x3000. The least was 19.
+private let imageTokens = 195
+
 // MARK: - Token Counting Extensions
 
 // MARK: - Private Helpers
@@ -113,9 +119,25 @@ private extension Transcript.Entry {
             let json = String(data: data, encoding: .utf8) else {
         return total
       }
-      let tokens = estimatedTokenSum(for: json) * schemaTokenRatio
+      let enumTokens = schemaEnumValues(in: schema).reduce(0) { total, value in
+        total + estimatedTokenSum(for: "\"\(value)\",") * (1 - schemaTokenRatio) + schemaEnumValueOverheadTokens
+      }
+      let tokens = estimatedTokenSum(for: json) * schemaTokenRatio + enumTokens
       return total + Int(tokens.rounded(.up))
     }
+  }
+}
+
+private func schemaEnumValues(in schema: Any) -> [String] {
+  if let array = schema as? [Any] {
+    return array.flatMap(schemaEnumValues)
+  }
+  guard let object = schema as? [String: Any] else { return [] }
+  return object.flatMap { key, value in
+    if key == "enum", let values = value as? [Any] {
+      return values.map { "\($0)" }
+    }
+    return schemaEnumValues(in: value)
   }
 }
 
@@ -191,6 +213,7 @@ extension Transcript.Segment {
   /// Calculates tokens based on segment type:
   /// - Text segments: Estimate for the text
   /// - Structured segments: Estimate for the JSON representation
+  /// - Attachments: Estimate for the label and the largest measured cost of an image
   ///
   /// Uses the package's calibrated estimate.
   public var estimatedTokenCount: Int {
@@ -203,7 +226,7 @@ extension Transcript.Segment {
 
     #if compiler(>=6.4)
     case .attachment(let attachmentSegment):
-      return estimateTokens(from: attachmentSegment.label ?? "image attachment") + 12
+      return estimateTokens(from: attachmentSegment.label ?? "") + imageTokens
     #endif
 
     @unknown default:

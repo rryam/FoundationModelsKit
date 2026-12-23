@@ -5,6 +5,7 @@
 //  Tests for token counting and context window management utilities.
 //
 
+import CoreGraphics
 import Foundation
 import FoundationModels
 import Testing
@@ -141,20 +142,39 @@ struct TokenCountingTests {
     (MeasuredTranscript.twoTools, 357),
     (.shortTurns, 1_356),
     (.toolTurns, 6_126),
-    (.structuredTurns, 6_566)
+    (.structuredTurns, 6_566),
+    (.enumCodes, 3_812)
   ])
   func estimatesIncludeFixedCosts(sample: MeasuredTranscript, appleCount: Int) throws {
     let transcript = try sample.transcript()
     let ratio = Double(transcript.estimatedTokenCount) / Double(appleCount)
 
     let hint: Comment = """
-      If only twoTools and structuredTurns fail, Apple probably encodes transcript entries \
+      If only twoTools, structuredTurns and enumCodes fail, Apple probably encodes transcript entries \
       differently on this OS, so estimatedSchemaTokenCount no longer finds the schemas. \
       The encoding was only checked on macOS 27.3.
       """
     #expect(ratio > 0.9 && ratio < 1.3, hint)
     #expect(transcript.safeEstimatedTokenCount >= appleCount, hint)
   }
+
+  #if compiler(>=6.4)
+  @Test("Images count at the most Apple charges for one, plus the label")
+  @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+  func imagesCountAtLargestCost() throws {
+    let context = try #require(CGContext(
+      data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    let image = try #require(context.makeImage())
+    let label = "Photo of the harbour at dusk"
+    let unlabelled = Transcript.Segment.attachment(.init(content: .image(.init(image)), label: nil))
+    let labelled = Transcript.Segment.attachment(.init(content: .image(.init(image)), label: label))
+
+    #expect(unlabelled.estimatedTokenCount == 195)
+    #expect(labelled.estimatedTokenCount == 195 + estimateTokens(from: label))
+  }
+  #endif
 
   #if canImport(FoundationModels, _version: 2.1.14)
   @Test("Data entries add no tokens")
@@ -645,7 +665,7 @@ private extension Transcript.ToolOutput {
 }
 
 enum MeasuredTranscript {
-  case twoTools, shortTurns, toolTurns, structuredTurns
+  case twoTools, shortTurns, toolTurns, structuredTurns, enumCodes
 
   @Generable
   struct Forecast {
@@ -682,7 +702,26 @@ enum MeasuredTranscript {
     case .structuredTurns:
       let turn = try structuredTurn()
       return Transcript(entries: [instructions(withTools: false)] + repeated(turn, 30))
+    case .enumCodes:
+      return Transcript(entries: [try enumInstructions()])
     }
+  }
+
+  private func enumInstructions() throws -> Transcript.Entry {
+    let codes = (0..<60).map { "SKU-\(1_000 + $0 * 37)" }
+    let properties = (0..<6).map { index in
+      DynamicGenerationSchema.Property(
+        name: "choice\(index)",
+        schema: DynamicGenerationSchema(name: "Choice\(index)", anyOf: codes)
+      )
+    }
+    let root = DynamicGenerationSchema(name: "Pick", properties: properties)
+    let tool = Transcript.ToolDefinition(
+      name: "pick",
+      description: "Picks.",
+      parameters: try GenerationSchema(root: root, dependencies: [])
+    )
+    return .instructions(.init(segments: [text("Be brief.")], toolDefinitions: [tool]))
   }
 
   private func instructions(withTools: Bool) -> Transcript.Entry {
