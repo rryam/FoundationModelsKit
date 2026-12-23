@@ -75,7 +75,7 @@ public struct CalendarReadTool: Tool {
       "status": "success",
       "count": events.count,
       "daysQueried": daysAhead,
-      "eventIds": events.map(\.id),
+      "eventIds": events.map(\.occurrenceID),
       "events": description.isEmpty
         ? "No events found in the next \(daysAhead) days"
         : description.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -91,16 +91,14 @@ public struct CalendarReadTool: Tool {
       throw CalendarToolError.eventNotFound
     }
 
-    let dateFormatter = DateFormatter()
-    dateFormatter.dateStyle = .full
-    dateFormatter.timeStyle = .short
+    let dayFormatter = ToolDateFormat().formatter("EEEE, MMMM d, yyyy 'at' HH:mm")
 
     return GeneratedContent(properties: [
       "status": "success",
-      "eventId": event.id,
+      "eventId": event.occurrenceID,
       "title": event.title,
-      "startDate": CalendarToolDateFormatter.string(from: event.startDate),
-      "endDate": CalendarToolDateFormatter.string(from: event.endDate),
+      "startDate": ToolDateFormat().string(from: event.startDate),
+      "endDate": ToolDateFormat().string(from: event.endDate),
       "location": event.location ?? "",
       "notes": event.notes ?? "",
       "calendar": event.calendarTitle,
@@ -108,21 +106,18 @@ public struct CalendarReadTool: Tool {
       "url": event.url?.absoluteString ?? "",
       "hasAlarms": event.hasAlarms,
       "formattedDate":
-        "\(dateFormatter.string(from: event.startDate)) - \(dateFormatter.string(from: event.endDate))"
+        "\(dayFormatter.string(from: event.startDate)) - \(dayFormatter.string(from: event.endDate))"
     ])
   }
 
   static func formatEventQueryResults(_ events: [CalendarEventRecord]) -> String {
-    events.enumerated().map { index, event in
-      let dateFormatter = DateFormatter()
-      dateFormatter.dateStyle = .medium
-      dateFormatter.timeStyle = .short
-
+    let dateFormat = ToolDateFormat()
+    return events.enumerated().map { index, event in
       var lines = [
         "\(index + 1). \(event.title)",
-        "   Event ID: \(event.id)",
-        "   When: \(dateFormatter.string(from: event.startDate)) - "
-          + dateFormatter.string(from: event.endDate),
+        "   Event ID: \(event.occurrenceID)",
+        "   When: \(dateFormat.string(from: event.startDate)) - "
+          + dateFormat.string(from: event.endDate),
         "   Calendar: \(event.calendarTitle)"
           + (event.location.map { " at \($0)" } ?? "")
       ]
@@ -211,29 +206,14 @@ public struct CalendarMutationTool: Tool {
     arguments: Arguments
   ) async throws -> ToolMutationExecution<CalendarEventRecord> {
     let prepared = try prepare(arguments)
-    let request = mutationRequest(for: prepared)
+    let request = try await mutationRequest(for: prepared)
     let service = service
 
     return try await executor.execute(
       request,
-      resourceID: { $0.id },
+      resourceID: { $0.occurrenceID },
       operation: {
-        let authorized: Bool
-        do {
-          authorized = try await service.requestCalendarMutationAccess()
-        } catch {
-          throw ToolMutationOperationError(
-            failureDescription: error.localizedDescription,
-            commitState: .notAttempted
-          )
-        }
-
-        guard authorized else {
-          throw ToolMutationOperationError(
-            failureDescription: CalendarToolError.accessDenied.localizedDescription,
-            commitState: .notAttempted
-          )
-        }
+        try await Self.authorize(service)
 
         do {
           switch prepared {
@@ -260,6 +240,25 @@ public struct CalendarMutationTool: Tool {
     )
   }
 
+  private static func authorize(_ service: any CalendarMutating) async throws {
+    let authorized: Bool
+    do {
+      authorized = try await service.requestCalendarMutationAccess()
+    } catch {
+      throw ToolMutationOperationError(
+        failureDescription: error.localizedDescription,
+        commitState: .notAttempted
+      )
+    }
+
+    guard authorized else {
+      throw ToolMutationOperationError(
+        failureDescription: CalendarToolError.accessDenied.localizedDescription,
+        commitState: .notAttempted
+      )
+    }
+  }
+
   public func call(arguments: Arguments) async throws -> GeneratedContent {
     let execution = try await execute(arguments: arguments)
     let event = execution.value
@@ -271,10 +270,10 @@ public struct CalendarMutationTool: Tool {
       "receiptId": execution.receipt.request.id.uuidString,
       "receiptStatus": execution.receipt.status.rawValue,
       "commitState": execution.receipt.commitState.rawValue,
-      "eventId": event.id,
+      "eventId": event.occurrenceID,
       "title": event.title,
-      "startDate": CalendarToolDateFormatter.string(from: event.startDate),
-      "endDate": CalendarToolDateFormatter.string(from: event.endDate),
+      "startDate": ToolDateFormat().string(from: event.startDate),
+      "endDate": ToolDateFormat().string(from: event.endDate),
       "location": event.location ?? "",
       "calendar": event.calendarTitle
     ])
@@ -289,14 +288,14 @@ public struct CalendarMutationTool: Tool {
         throw CalendarToolError.missingTitle
       }
       guard let startDateText = arguments.startDate,
-        let startDate = CalendarToolDateFormatter.date(from: startDateText)
+        let startDate = ToolDateFormat().date(from: startDateText, requiresTime: true)
       else {
         throw CalendarToolError.invalidStartDate
       }
 
       let endDate: Date
       if let endDateText = arguments.endDate {
-        guard let parsed = CalendarToolDateFormatter.date(from: endDateText) else {
+        guard let parsed = ToolDateFormat().date(from: endDateText, requiresTime: true) else {
           throw CalendarToolError.invalidEndDate
         }
         endDate = parsed
@@ -352,30 +351,72 @@ public struct CalendarMutationTool: Tool {
     error: CalendarToolError
   ) throws -> Date? {
     guard let value else { return nil }
-    guard let date = CalendarToolDateFormatter.date(from: value) else {
+    guard let date = ToolDateFormat().date(from: value, requiresTime: true) else {
       throw error
     }
     return date
   }
 
-  private func mutationRequest(for mutation: PreparedMutation) -> ToolMutationRequest {
+  private func mutationRequest(for mutation: PreparedMutation) async throws -> ToolMutationRequest {
     switch mutation {
     case .create(let draft):
-      ToolMutationRequest(
+      return ToolMutationRequest(
         toolName: name,
         action: "create",
         summary: "Create calendar event '\(draft.title)' from "
-          + "\(CalendarToolDateFormatter.string(from: draft.startDate)) to "
-          + CalendarToolDateFormatter.string(from: draft.endDate),
+          + "\(ToolDateFormat().string(from: draft.startDate)) to "
+          + ToolDateFormat().string(from: draft.endDate),
         details: mutationDetails(for: draft)
       )
     case .update(let id, let changes):
-      ToolMutationRequest(
-        toolName: name,
-        action: "update",
-        summary: "Update calendar event '\(changes.title ?? id)'",
-        details: mutationDetails(for: changes),
-        resourceID: id
+      let event = try await currentEvent(id: id, changes: changes)
+      return updateRequest(id: id, changes: changes, event: event)
+    }
+  }
+
+  private func updateRequest(
+    id: String,
+    changes: CalendarEventChanges,
+    event: CalendarEventRecord?
+  ) -> ToolMutationRequest {
+    let current = event.map {
+      [
+        ToolMutationDetail(label: "Event", value: $0.title),
+        ToolMutationDetail(
+          label: "Current Start", value: ToolDateFormat().string(from: $0.startDate)),
+        ToolMutationDetail(label: "Calendar", value: $0.calendarTitle)
+      ]
+    }
+    return ToolMutationRequest(
+      toolName: name,
+      action: "update",
+      summary: "Update calendar event '\(event?.title ?? id)'",
+      details: (current ?? []) + mutationDetails(for: changes),
+      resourceID: id
+    )
+  }
+
+  /// The event an update will change, or `nil` when the injected service cannot read events.
+  private func currentEvent(
+    id: String,
+    changes: CalendarEventChanges
+  ) async throws -> CalendarEventRecord? {
+    guard let reader = service as? any CalendarReading else { return nil }
+    do {
+      try await Self.authorize(service)
+      guard try await reader.requestCalendarReadAccess() else { return nil }
+      guard let event = try await reader.calendarEvent(id: id) else {
+        throw CalendarToolError.eventNotFound
+      }
+      guard event.occurrenceDate == nil || CalendarEventReference(id).occurrenceDate != nil else {
+        throw CalendarEventReference.missingOccurrence
+      }
+      return event
+    } catch {
+      throw executor.failure(
+        request: updateRequest(id: id, changes: changes, event: nil),
+        message: error.localizedDescription,
+        commitState: .notAttempted
       )
     }
   }
@@ -385,11 +426,11 @@ public struct CalendarMutationTool: Tool {
       ToolMutationDetail(label: "Title", value: draft.title),
       ToolMutationDetail(
         label: "Start",
-        value: CalendarToolDateFormatter.string(from: draft.startDate)
+        value: ToolDateFormat().string(from: draft.startDate)
       ),
       ToolMutationDetail(
         label: "End",
-        value: CalendarToolDateFormatter.string(from: draft.endDate)
+        value: ToolDateFormat().string(from: draft.endDate)
       ),
       optionalDetail(label: "Location", value: draft.location),
       optionalDetail(label: "Notes", value: draft.notes),
@@ -401,10 +442,10 @@ public struct CalendarMutationTool: Tool {
     [
       optionalDetail(label: "Title", value: changes.title),
       changes.startDate.map {
-        ToolMutationDetail(label: "Start", value: CalendarToolDateFormatter.string(from: $0))
+        ToolMutationDetail(label: "Start", value: ToolDateFormat().string(from: $0))
       },
       changes.endDate.map {
-        ToolMutationDetail(label: "End", value: CalendarToolDateFormatter.string(from: $0))
+        ToolMutationDetail(label: "End", value: ToolDateFormat().string(from: $0))
       },
       optionalDetail(label: "Location", value: changes.location),
       optionalDetail(label: "Notes", value: changes.notes)
@@ -574,22 +615,6 @@ public enum CalendarToolError: Error, LocalizedError, Sendable {
     case .eventNotFound:
       "Event not found with the provided ID."
     }
-  }
-}
-
-private enum CalendarToolDateFormatter {
-  static func date(from value: String) -> Date? {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    formatter.timeZone = .current
-    return formatter.date(from: value)
-  }
-
-  static func string(from date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    formatter.timeZone = .current
-    return formatter.string(from: date)
   }
 }
 
