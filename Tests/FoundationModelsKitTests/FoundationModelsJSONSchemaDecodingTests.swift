@@ -121,6 +121,15 @@ struct FoundationModelsJSONSchemaDecodingTests {
     }
   }
 
+  @Test("The initializer without order and bounds can still be used as a function")
+  func initializerKeepsItsSignature() {
+    let makeSchema = FoundationModelsJSONSchema.init(
+      title:description:type:properties:required:additionalProperties:items:minimumItems:maximumItems:enumValues:
+    )
+
+    #expect(makeSchema(nil, nil, "string", nil, nil, nil, nil, nil, nil, ["a"]).propertyOrder == nil)
+  }
+
   private struct SchemaEnvelope: Decodable {
     let schema: FoundationModelsJSONSchema
   }
