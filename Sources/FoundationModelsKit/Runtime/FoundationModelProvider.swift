@@ -15,6 +15,7 @@ public struct FoundationModelProvider: Sendable {
         source = FoundationModelSessionSource(
             identifier: identifier,
             supportsImages: model.capabilities.contains(.vision),
+            supportsGuidedGeneration: model.capabilities.contains(.guidedGeneration),
             makeSession: { LanguageModelSession(model: model, instructions: $0) }
         )
     }
