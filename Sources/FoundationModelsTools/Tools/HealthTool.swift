@@ -19,7 +19,7 @@ import HealthKit
 /// - `steps`: Daily step count
 /// - `heartRate`: Heart rate measurements
 /// - `workouts`: Workout sessions
-/// - `sleep`: Sleep analysis data
+/// - `sleep`: Time asleep per night, reported on the day the night ends
 /// - `activeEnergy`: Active calories burned
 /// - `distance`: Walking and running distance
 ///
@@ -41,19 +41,22 @@ public struct HealthTool: Tool {
   /// Arguments for health data operations.
   @Generable
   public struct Arguments: RuntimeCompatibleGenerable {
-    /// Type of health data: "steps", "heartRate", "weight", "height", "bloodPressure", "workouts", etc.
+    /// Type of health data: "steps", "heartRate", "workouts", "sleep", "activeEnergy", "distance"
     @Guide(
       description:
-        "Type of health data: 'steps', 'heartRate', 'weight', 'height', 'bloodPressure', 'workouts', etc."
+        "Type of health data: 'steps', 'heartRate', 'workouts', 'sleep', 'activeEnergy', or 'distance'"
     )
     public var dataType: String?
 
-    /// Start date for data query (YYYY-MM-DD format)
-    @Guide(description: "Start date for data query (YYYY-MM-DD format)")
+    /// First day of the data query (YYYY-MM-DD format)
+    @Guide(description: "First day of the data query (YYYY-MM-DD format)")
     public var startDate: String?
 
-    /// End date for data query (YYYY-MM-DD format)
-    @Guide(description: "End date for data query (YYYY-MM-DD format)")
+    /// Last day of the data query, included (YYYY-MM-DD format). A night of sleep counts on the day it ends.
+    @Guide(
+      description:
+        "Last day of the data query, included (YYYY-MM-DD format). A night of sleep counts on the day it ends"
+    )
     public var endDate: String?
 
     public init(
@@ -68,6 +71,7 @@ public struct HealthTool: Tool {
   }
 
   private let healthStore = HKHealthStore()
+  private var dateFormat: ToolDateFormat { ToolDateFormat() }
 
   public init() {}
 
@@ -81,25 +85,33 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.missingDataType)
     }
 
+    let range: HealthDateRange
+    do {
+      range = try HealthDateRange(
+        startDate: arguments.startDate, endDate: arguments.endDate, now: Date())
+    } catch {
+      return createErrorOutput(error: error)
+    }
+
     switch dataType.lowercased() {
     case "steps":
-      return await querySteps(arguments: arguments)
+      return await querySteps(range: range)
     case "heartrate":
-      return await queryHeartRate(arguments: arguments)
+      return await queryHeartRate(range: range)
     case "workouts":
-      return await queryWorkouts(arguments: arguments)
+      return await queryWorkouts(range: range)
     case "sleep":
-      return await querySleep(arguments: arguments)
+      return await querySleep(range: range)
     case "activeenergy":
-      return await queryActiveEnergy(arguments: arguments)
+      return await queryActiveEnergy(range: range)
     case "distance":
-      return await queryDistance(arguments: arguments)
+      return await queryDistance(range: range)
     default:
       return createErrorOutput(error: HealthError.invalidDataType)
     }
   }
 
-    private func querySteps(arguments: Arguments) async -> GeneratedContent {
+    private func querySteps(range: HealthDateRange) async -> GeneratedContent {
     guard let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) else {
       return createErrorOutput(error: HealthError.dataTypeNotAvailable)
     }
@@ -111,9 +123,8 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: range.firstDay, end: range.end, options: .strictStartDate)
     let samplePredicate = HKSamplePredicate.quantitySample(type: stepType, predicate: datePredicate)
 
     let descriptor = HKStatisticsQueryDescriptor(
@@ -128,16 +139,14 @@ public struct HealthTool: Tool {
       }
 
       let steps = sum.doubleValue(for: HKUnit.count())
-      let dateFormatter = DateFormatter()
-      dateFormatter.dateStyle = .medium
 
       return GeneratedContent(properties: [
         "status": "success",
         "dataType": "steps",
         "totalSteps": Int(steps),
-        "startDate": dateFormatter.string(from: startDate),
-        "endDate": dateFormatter.string(from: endDate),
-        "dailyAverage": Int(steps / Double(self.daysBetween(start: startDate, end: endDate))),
+        "startDate": dateFormat.dayString(from: range.firstDay),
+        "endDate": dateFormat.dayString(from: range.lastDay),
+        "dailyAverage": Int(steps / Double(range.dayCount)),
         "message": "Total steps: \(Int(steps))"
       ])
     } catch {
@@ -145,7 +154,7 @@ public struct HealthTool: Tool {
     }
   }
 
-    private func queryHeartRate(arguments: Arguments) async -> GeneratedContent {
+    private func queryHeartRate(range: HealthDateRange) async -> GeneratedContent {
     guard let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate) else {
       return createErrorOutput(error: HealthError.dataTypeNotAvailable)
     }
@@ -157,9 +166,8 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: range.firstDay, end: range.end, options: .strictStartDate)
     let samplePredicate = HKSamplePredicate.quantitySample(
       type: heartRateType, predicate: datePredicate)
 
@@ -183,10 +191,7 @@ public struct HealthTool: Tool {
         heartRates.append(heartRate)
 
         if index == 0 {
-          let dateFormatter = DateFormatter()
-          dateFormatter.dateStyle = .medium
-          dateFormatter.timeStyle = .short
-          latestReading = "\(Int(heartRate)) bpm at \(dateFormatter.string(from: sample.startDate))"
+          latestReading = "\(Int(heartRate)) bpm at \(dateFormat.string(from: sample.startDate))"
         }
       }
 
@@ -209,7 +214,7 @@ public struct HealthTool: Tool {
     }
   }
 
-    private func queryWorkouts(arguments: Arguments) async -> GeneratedContent {
+    private func queryWorkouts(range: HealthDateRange) async -> GeneratedContent {
     let workoutType = HKObjectType.workoutType()
 
     // Request authorization
@@ -219,9 +224,8 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: range.firstDay, end: range.end, options: .strictStartDate)
     let samplePredicate = HKSamplePredicate.workout(datePredicate)
 
     let descriptor = HKSampleQueryDescriptor(
@@ -240,10 +244,6 @@ public struct HealthTool: Tool {
       var totalDuration: TimeInterval = 0
       var totalCalories: Double = 0
 
-      let dateFormatter = DateFormatter()
-      dateFormatter.dateStyle = .medium
-      dateFormatter.timeStyle = .short
-
       // Process workouts
       for (index, workout) in workouts.enumerated() {
         let duration = workout.duration / 60  // Convert to minutes
@@ -257,7 +257,7 @@ public struct HealthTool: Tool {
 
         workoutDescription +=
           "\(index + 1). \(self.workoutActivityName(workout.workoutActivityType))\n"
-        workoutDescription += "   Date: \(dateFormatter.string(from: workout.startDate))\n"
+        workoutDescription += "   Date: \(dateFormat.string(from: workout.startDate))\n"
         workoutDescription += "   Duration: \(Int(duration)) minutes\n"
         if calories > 0 {
           workoutDescription += "   Calories: \(Int(calories))\n"
@@ -311,7 +311,7 @@ public struct HealthTool: Tool {
     }
   }
 
-    private func querySleep(arguments: Arguments) async -> GeneratedContent {
+    private func querySleep(range: HealthDateRange) async -> GeneratedContent {
     guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
       return createErrorOutput(error: HealthError.dataTypeNotAvailable)
     }
@@ -323,9 +323,10 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
+    let calendar = dateFormat.calendar
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: SleepSummary.nightStart(endingOn: range.firstDay, calendar: calendar),
+      end: range.end)
     let samplePredicate = HKSamplePredicate.categorySample(
       type: sleepType, predicate: datePredicate)
 
@@ -340,45 +341,39 @@ public struct HealthTool: Tool {
         return createErrorOutput(error: HealthError.noData)
       }
 
-      var totalSleepTime: TimeInterval = 0
-      var sleepDescription = ""
-      let dateFormatter = DateFormatter()
-      dateFormatter.dateStyle = .medium
-
-      // Group sleep samples by day
-      var sleepByDay: [Date: TimeInterval] = [:]
-
-      for sample in sleepSamples {
-        let duration = sample.endDate.timeIntervalSince(sample.startDate)
-        totalSleepTime += duration
-
-        let calendar = Calendar.current
-        let day = calendar.startOfDay(for: sample.startDate)
-        sleepByDay[day, default: 0] += duration
+      let summary = SleepSummary(
+        samples: sleepSamples.map {
+          SleepSample(
+            value: $0.value, interval: DateInterval(start: $0.startDate, end: $0.endDate))
+        },
+        firstDay: range.firstDay,
+        lastDay: range.lastDay,
+        calendar: calendar
+      )
+      guard !summary.nights.isEmpty else {
+        return createErrorOutput(error: HealthError.noTimeAsleep)
       }
 
-      for (day, duration) in sleepByDay.sorted(by: { $0.key > $1.key }).prefix(7) {
-        let hours = duration / 3600
-        sleepDescription +=
-          "\(dateFormatter.string(from: day)): \(String(format: "%.1f", hours)) hours\n"
-      }
-
-      let avgSleepHours = (totalSleepTime / Double(sleepByDay.count)) / 3600
+      let sleepDescription = summary.nights.prefix(7).map { night in
+        "Night ending \(dateFormat.dayString(from: night.day)): "
+          + "\(String(format: "%.1f", night.duration / 3600)) hours"
+      }.joined(separator: "\n")
+      let averageSleepHours = String(format: "%.1f", summary.averageDuration / 3600)
 
       return GeneratedContent(properties: [
         "status": "success",
         "dataType": "sleep",
-        "averageSleepHours": String(format: "%.1f", avgSleepHours),
-        "totalNights": sleepByDay.count,
-        "sleepData": sleepDescription.trimmingCharacters(in: .whitespacesAndNewlines),
-        "message": "Average sleep: \(String(format: "%.1f", avgSleepHours)) hours per night"
+        "averageSleepHours": averageSleepHours,
+        "totalNights": summary.nights.count,
+        "sleepData": sleepDescription,
+        "message": "Average sleep: \(averageSleepHours) hours per night"
       ])
     } catch {
       return createErrorOutput(error: error)
     }
   }
 
-    private func queryActiveEnergy(arguments: Arguments) async -> GeneratedContent {
+    private func queryActiveEnergy(range: HealthDateRange) async -> GeneratedContent {
     guard let energyType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) else {
       return createErrorOutput(error: HealthError.dataTypeNotAvailable)
     }
@@ -390,9 +385,8 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: range.firstDay, end: range.end, options: .strictStartDate)
     let samplePredicate = HKSamplePredicate.quantitySample(
       type: energyType, predicate: datePredicate)
 
@@ -408,16 +402,15 @@ public struct HealthTool: Tool {
       }
 
       let calories = sum.doubleValue(for: .kilocalorie())
-      let days = daysBetween(start: startDate, end: endDate)
-      let dailyAverage = calories / Double(days)
+      let dailyAverage = calories / Double(range.dayCount)
 
       return GeneratedContent(properties: [
         "status": "success",
         "dataType": "activeEnergy",
         "totalCalories": Int(calories),
         "dailyAverage": Int(dailyAverage),
-        "startDate": formatDate(startDate),
-        "endDate": formatDate(endDate),
+        "startDate": dateFormat.dayString(from: range.firstDay),
+        "endDate": dateFormat.dayString(from: range.lastDay),
         "message": "Total active energy: \(Int(calories)) calories"
       ])
     } catch {
@@ -425,7 +418,7 @@ public struct HealthTool: Tool {
     }
   }
 
-  private func queryDistance(arguments: Arguments) async -> GeneratedContent {
+  private func queryDistance(range: HealthDateRange) async -> GeneratedContent {
     guard let distanceType = HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)
     else {
       return createErrorOutput(error: HealthError.dataTypeNotAvailable)
@@ -438,9 +431,8 @@ public struct HealthTool: Tool {
       return createErrorOutput(error: HealthError.authorizationDenied)
     }
 
-    let (startDate, endDate) = getDateRange(arguments: arguments)
     let datePredicate = HKQuery.predicateForSamples(
-      withStart: startDate, end: endDate, options: .strictStartDate)
+      withStart: range.firstDay, end: range.end, options: .strictStartDate)
     let samplePredicate = HKSamplePredicate.quantitySample(
       type: distanceType, predicate: datePredicate)
 
@@ -458,8 +450,7 @@ public struct HealthTool: Tool {
       let meters = sum.doubleValue(for: .meter())
       let kilometers = meters / 1000
       let miles = meters / 1609.344
-      let days = daysBetween(start: startDate, end: endDate)
-      let dailyAverage = kilometers / Double(days)
+      let dailyAverage = kilometers / Double(range.dayCount)
 
       return GeneratedContent(properties: [
         "status": "success",
@@ -467,48 +458,13 @@ public struct HealthTool: Tool {
         "totalKilometers": String(format: "%.2f", kilometers),
         "totalMiles": String(format: "%.2f", miles),
         "dailyAverageKm": String(format: "%.2f", dailyAverage),
-        "startDate": formatDate(startDate),
-        "endDate": formatDate(endDate),
+        "startDate": dateFormat.dayString(from: range.firstDay),
+        "endDate": dateFormat.dayString(from: range.lastDay),
         "message": "Total distance: \(String(format: "%.2f", kilometers)) km"
       ])
     } catch {
       return createErrorOutput(error: error)
     }
-  }
-
-  private func getDateRange(arguments: Arguments) -> (Date, Date) {
-    let calendar = Calendar.current
-    let endDate = Date()
-
-    if let startDateString = arguments.startDate,
-      let parsedStartDate = parseDate(startDateString) {
-      let parsedEndDate = arguments.endDate.flatMap { parseDate($0) } ?? endDate
-      return (parsedStartDate, parsedEndDate)
-    }
-
-    // Default to 7 days back if no dates provided
-    let daysBack = 7
-    let startDate = calendar.date(byAdding: .day, value: -daysBack, to: endDate) ?? endDate
-    return (startDate, endDate)
-  }
-
-  private func parseDate(_ dateString: String) -> Date? {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd"
-    formatter.timeZone = TimeZone.current
-    return formatter.date(from: dateString)
-  }
-
-  private func formatDate(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    return formatter.string(from: date)
-  }
-
-  private func daysBetween(start: Date, end: Date) -> Int {
-    let calendar = Calendar.current
-    let components = calendar.dateComponents([.day], from: start, to: end)
-    return max(1, components.day ?? 1)
   }
 
   private func workoutActivityName(_ type: HKWorkoutActivityType) -> String {
@@ -547,6 +503,9 @@ enum HealthError: Error, LocalizedError {
   case missingDataType
   case dataTypeNotAvailable
   case noData
+  case noTimeAsleep
+  case invalidDate
+  case invalidDateRange
 
   var errorDescription: String? {
     switch self {
@@ -563,6 +522,12 @@ enum HealthError: Error, LocalizedError {
       return "This health data type is not available."
     case .noData:
       return "No health data found for the specified period."
+    case .noTimeAsleep:
+      return "No time asleep was recorded for nights that end in the specified period."
+    case .invalidDate:
+      return "Invalid date. Use YYYY-MM-DD."
+    case .invalidDateRange:
+      return "The start date must not be after the end date."
     }
   }
 }
