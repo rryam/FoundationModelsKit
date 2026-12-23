@@ -15,6 +15,8 @@ struct SleepSummary: Equatable, Sendable {
 
   /// Time awake that ends one sleep and starts another; shorter breaks belong to the same sleep.
   private static let longestBreak: TimeInterval = 3 * 3_600
+  /// A chain of dozes that reaches this length continues as a new sleep.
+  private static let longestSleep: TimeInterval = 24 * 3_600
 
   /// Days on which a recorded sleep ended, latest first.
   let nights: [Night]
@@ -50,13 +52,23 @@ struct SleepSummary: Equatable, Sendable {
     )
   }
 
-  private static func sleeps(in intervals: [DateInterval]) -> [(end: Date, duration: TimeInterval)] {
-    var sleeps: [(end: Date, duration: TimeInterval)] = []
+  private struct Sleep {
+    let start: Date
+    var end: Date
+    var duration: TimeInterval
+  }
+
+  private static func sleeps(in intervals: [DateInterval]) -> [Sleep] {
+    var sleeps: [Sleep] = []
     for interval in intervals {
-      if let last = sleeps.last, interval.start.timeIntervalSince(last.end) < longestBreak {
-        sleeps[sleeps.count - 1] = (interval.end, last.duration + interval.duration)
+      if var last = sleeps.last,
+        interval.start.timeIntervalSince(last.end) < longestBreak,
+        interval.end.timeIntervalSince(last.start) < longestSleep {
+        last.end = interval.end
+        last.duration += interval.duration
+        sleeps[sleeps.count - 1] = last
       } else {
-        sleeps.append((interval.end, interval.duration))
+        sleeps.append(Sleep(start: interval.start, end: interval.end, duration: interval.duration))
       }
     }
     return sleeps

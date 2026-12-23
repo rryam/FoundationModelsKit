@@ -147,7 +147,7 @@ public struct HealthTool: Tool {
         "startDate": dateFormat.dayString(from: range.firstDay),
         "endDate": dateFormat.dayString(from: range.lastDay),
         "dailyAverage": Int(steps / Double(range.dayCount)),
-        "message": "Total steps: \(Int(steps))"
+        "message": "Total steps: \(Int(steps)).\(range.partialDayNote)"
       ])
     } catch {
       return createErrorOutput(error: error)
@@ -171,42 +171,32 @@ public struct HealthTool: Tool {
     let samplePredicate = HKSamplePredicate.quantitySample(
       type: heartRateType, predicate: datePredicate)
 
-    let descriptor = HKSampleQueryDescriptor(
-      predicates: [samplePredicate],
-      sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)],
-      limit: 100
+    let descriptor = HKStatisticsQueryDescriptor(
+      predicate: samplePredicate,
+      options: [.discreteAverage, .discreteMin, .discreteMax, .mostRecent]
     )
 
     do {
-      let samples = try await descriptor.result(for: healthStore)
-      guard !samples.isEmpty else {
+      let unit = HKUnit(from: "count/min")
+      guard let statistics = try await descriptor.result(for: healthStore),
+        let average = statistics.averageQuantity()?.doubleValue(for: unit),
+        let min = statistics.minimumQuantity()?.doubleValue(for: unit),
+        let max = statistics.maximumQuantity()?.doubleValue(for: unit),
+        let latest = statistics.mostRecentQuantity()?.doubleValue(for: unit),
+        let latestDate = statistics.mostRecentQuantityDateInterval()?.start
+      else {
         return createErrorOutput(error: HealthError.noData)
       }
-
-      var heartRates: [Double] = []
-      var latestReading = ""
-
-      for (index, sample) in samples.enumerated() {
-        let heartRate = sample.quantity.doubleValue(for: HKUnit(from: "count/min"))
-        heartRates.append(heartRate)
-
-        if index == 0 {
-          latestReading = "\(Int(heartRate)) bpm at \(dateFormat.string(from: sample.startDate))"
-        }
-      }
-
-      let average = heartRates.reduce(0, +) / Double(heartRates.count)
-      let min = heartRates.min() ?? 0
-      let max = heartRates.max() ?? 0
 
       return GeneratedContent(properties: [
         "status": "success",
         "dataType": "heartRate",
-        "latestReading": latestReading,
+        "latestReading": "\(Int(latest)) bpm at \(dateFormat.string(from: latestDate))",
         "averageBPM": Int(average),
         "minBPM": Int(min),
         "maxBPM": Int(max),
-        "sampleCount": heartRates.count,
+        "startDate": dateFormat.dayString(from: range.firstDay),
+        "endDate": dateFormat.dayString(from: range.lastDay),
         "message": "Average heart rate: \(Int(average)) bpm"
       ])
     } catch {
@@ -230,8 +220,7 @@ public struct HealthTool: Tool {
 
     let descriptor = HKSampleQueryDescriptor(
       predicates: [samplePredicate],
-      sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)],
-      limit: 20
+      sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]
     )
 
     do {
@@ -240,42 +229,27 @@ public struct HealthTool: Tool {
         return createErrorOutput(error: HealthError.noData)
       }
 
-      var workoutDescription = ""
-      var totalDuration: TimeInterval = 0
-      var totalCalories: Double = 0
-
-      // Process workouts
-      for (index, workout) in workouts.enumerated() {
-        let duration = workout.duration / 60  // Convert to minutes
-        let distance = workout.totalDistance?.doubleValue(for: .meter()) ?? 0
-
-        totalDuration += workout.duration
-
-        // Fetch active energy burned for this workout using async/await
-        let calories = await self.fetchActiveEnergyForWorkout(workout)
-        totalCalories += calories
-
-        workoutDescription +=
-          "\(index + 1). \(self.workoutActivityName(workout.workoutActivityType))\n"
-        workoutDescription += "   Date: \(dateFormat.string(from: workout.startDate))\n"
-        workoutDescription += "   Duration: \(Int(duration)) minutes\n"
-        if calories > 0 {
-          workoutDescription += "   Calories: \(Int(calories))\n"
-        }
-        if distance > 0 {
-          workoutDescription += "   Distance: \(String(format: "%.2f", distance / 1000)) km\n"
-        }
-        workoutDescription += "\n"
+      var entries: [WorkoutSummary.Workout] = []
+      for workout in workouts {
+        entries.append(
+          WorkoutSummary.Workout(
+            activity: workoutActivityName(workout.workoutActivityType),
+            startDate: workout.startDate,
+            duration: workout.duration,
+            calories: await fetchActiveEnergyForWorkout(workout),
+            meters: workout.totalDistance?.doubleValue(for: .meter()) ?? 0
+          ))
       }
+      let summary = WorkoutSummary(workouts: entries)
 
       return GeneratedContent(properties: [
         "status": "success",
         "dataType": "workouts",
-        "workoutCount": workouts.count,
-        "totalDurationMinutes": Int(totalDuration / 60),
-        "totalCalories": Int(totalCalories),
-        "workouts": workoutDescription.trimmingCharacters(in: .whitespacesAndNewlines),
-        "message": "Found \(workouts.count) workout(s)"
+        "workoutCount": entries.count,
+        "totalDurationMinutes": Int(summary.totalDuration / 60),
+        "totalCalories": Int(summary.totalCalories),
+        "workouts": summary.list(format: dateFormat),
+        "message": summary.message
       ])
     } catch {
       return createErrorOutput(error: error)
@@ -285,6 +259,9 @@ public struct HealthTool: Tool {
   private func fetchActiveEnergyForWorkout(_ workout: HKWorkout) async -> Double {
     guard let energyType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) else {
       return 0
+    }
+    if let recorded = workout.statistics(for: energyType)?.sumQuantity() {
+      return recorded.doubleValue(for: .kilocalorie())
     }
 
     // Use the new async API for iOS 26/macOS 26
@@ -411,7 +388,7 @@ public struct HealthTool: Tool {
         "dailyAverage": Int(dailyAverage),
         "startDate": dateFormat.dayString(from: range.firstDay),
         "endDate": dateFormat.dayString(from: range.lastDay),
-        "message": "Total active energy: \(Int(calories)) calories"
+        "message": "Total active energy: \(Int(calories)) calories.\(range.partialDayNote)"
       ])
     } catch {
       return createErrorOutput(error: error)
@@ -460,7 +437,7 @@ public struct HealthTool: Tool {
         "dailyAverageKm": String(format: "%.2f", dailyAverage),
         "startDate": dateFormat.dayString(from: range.firstDay),
         "endDate": dateFormat.dayString(from: range.lastDay),
-        "message": "Total distance: \(String(format: "%.2f", kilometers)) km"
+        "message": "Total distance: \(String(format: "%.2f", kilometers)) km.\(range.partialDayNote)"
       ])
     } catch {
       return createErrorOutput(error: error)
@@ -506,6 +483,7 @@ enum HealthError: Error, LocalizedError {
   case noTimeAsleep
   case invalidDate
   case invalidDateRange
+  case futureDateRange
 
   var errorDescription: String? {
     switch self {
@@ -528,6 +506,8 @@ enum HealthError: Error, LocalizedError {
       return "Invalid date. Use YYYY-MM-DD."
     case .invalidDateRange:
       return "The start date must not be after the end date."
+    case .futureDateRange:
+      return "The start date is in the future."
     }
   }
 }
