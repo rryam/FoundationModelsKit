@@ -154,6 +154,31 @@ struct FoundationModelConversationEngineTests {
     #expect(prompts == ["Old question", "New question"])
   }
 
+  @Test("Stopping during the final token count still returns the finished reply", arguments: [false, true])
+  func stopDuringFinalTokenCount(afterRecovery: Bool) async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    var overflows = afterRecovery
+    engine.conversationSummaryOverride = { _ in
+      FoundationModelConversationSummary(summary: "Summary", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { _, _ in
+      if overflows {
+        overflows = false
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      engine.onStateChange = {
+        engine.onStateChange = nil
+        engine.cancelActiveResponse()
+      }
+      return "Reply"
+    }
+
+    #expect(try await engine.sendMessage("Question") == "Reply")
+    #expect(engine.onStateChange == nil)
+    #expect(!engine.isSummarizing)
+  }
+
   @Test("A stopped summary that finishes anyway does not reach the next message")
   func stoppedSummaryLeavesNextMessageAlone() async throws {
     let engine = makeEngine()

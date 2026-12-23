@@ -35,6 +35,7 @@ public final class FoundationModelConversationEngine {
     private var activeTaskID: UUID?
     /// Changes when the conversation is reset or a message is stopped, which ends messages still being sent.
     private var sessionResetID = UUID()
+    private var conversationID = UUID()
     #if DEBUG
     var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
     var summaryContextSizeOverride: Int?
@@ -156,7 +157,9 @@ public final class FoundationModelConversationEngine {
         resetSession()
     }
     /// Stops the message being sent, also while the conversation is being trimmed or summarized.
-    /// The message throws `CancellationError`, and its answer isn't delivered later.
+    /// The message throws `CancellationError`, and its answer isn't delivered later. A reply that is
+    /// already complete is still returned. After a finished summary the conversation stays summarized
+    /// and the stopped message isn't in it, so send that message again.
     public func cancelActiveResponse() {
         let wasPreparing = isSummarizing || isApplyingWindow
         stopActiveMessage()
@@ -338,6 +341,7 @@ private extension FoundationModelConversationEngine {
 
     func resetSession() {
         stopActiveMessage()
+        conversationID = UUID()
         sessionCount = 1
         currentTokenCount = 0
         currentTokenUsage = nil
@@ -637,17 +641,21 @@ private extension FoundationModelConversationEngine {
             response = try await oneShotResponse(to: userMessage, generationOptions: generationOptions)
         }
 
+        let conversation = conversationID
         let answer = try await finishTurn(with: response, resetID: resetID)
-        isSummarizing = false
-        notifyStateChange()
-        try checkNotReset(since: resetID)
+        if sessionResetID == resetID {
+            isSummarizing = false
+            notifyStateChange()
+        }
+        guard conversationID == conversation else { throw CancellationError() }
         return answer
     }
 
     func finishTurn(with response: String, resetID: UUID) async throws -> String {
         try checkNotReset(since: resetID)
+        let conversation = conversationID
         await updateTokenCount()
-        try checkNotReset(since: resetID)
+        guard conversationID == conversation else { throw CancellationError() }
         return response
     }
 

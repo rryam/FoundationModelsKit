@@ -188,6 +188,8 @@ let trimmed = transcript.entriesWithinTokenBudget(4_096)
 
 `safeEstimatedTokenCount` stays above Apple's count for ordinary text, tools, schemas and images. Long runs of Tamil digits, Base64, rare Chinese characters or UUIDs can still exceed it.
 
+For conversations with images, use the async versions, such as `entriesWithinTokenBudget(_:using:)`. The synchronous estimate counts every image at the highest price, so it keeps fewer turns than fit.
+
 FoundationModelsKit also normalizes model-reported usage through `ModelTokenUsage`, including cached input tokens and reasoning output tokens where the framework exposes them.
 
 ### Conversation Engine
