@@ -35,7 +35,7 @@ extension FoundationModelsJSONSchema {
       return valueType
     }
 
-    if properties != nil || required != nil || additionalProperties != nil {
+    if properties != nil || required != nil || additionalProperties != nil || propertyOrder != nil {
       return .object
     }
     if items != nil || minimumItems != nil || maximumItems != nil {
@@ -43,6 +43,9 @@ extension FoundationModelsJSONSchema {
     }
     if enumValues != nil {
       return .string
+    }
+    if minimum != nil || maximum != nil {
+      return .number
     }
     return .object
   }
@@ -52,6 +55,7 @@ extension FoundationModelsJSONSchema {
     try rejectKeyword("minItems", when: minimumItems != nil, for: .object, at: path)
     try rejectKeyword("maxItems", when: maximumItems != nil, for: .object, at: path)
     try rejectKeyword("enum", when: enumValues != nil, for: .object, at: path)
+    try rejectBounds(for: .object, at: path)
 
     if additionalProperties == true {
       throw invalid(
@@ -75,6 +79,14 @@ extension FoundationModelsJSONSchema {
       }
     }
 
+    if let propertyOrder,
+       propertyOrder.count != properties.count || Set(propertyOrder) != Set(properties.keys) {
+      throw invalid(
+        at: Self.appending("x-order", to: path),
+        "x-order must list every property exactly once."
+      )
+    }
+
     for propertyName in properties.keys.sorted() {
       guard let propertySchema = properties[propertyName] else {
         continue
@@ -89,6 +101,8 @@ extension FoundationModelsJSONSchema {
     try rejectKeyword("required", when: required != nil, for: .array, at: path)
     try rejectKeyword("additionalProperties", when: additionalProperties != nil, for: .array, at: path)
     try rejectKeyword("enum", when: enumValues != nil, for: .array, at: path)
+    try rejectKeyword("x-order", when: propertyOrder != nil, for: .array, at: path)
+    try rejectBounds(for: .array, at: path)
 
     guard let items else {
       throw invalid(at: Self.appending("items", to: path), "Array schemas must define items.")
@@ -114,6 +128,12 @@ extension FoundationModelsJSONSchema {
     try rejectKeyword("items", when: items != nil, for: valueType, at: path)
     try rejectKeyword("minItems", when: minimumItems != nil, for: valueType, at: path)
     try rejectKeyword("maxItems", when: maximumItems != nil, for: valueType, at: path)
+    try rejectKeyword("x-order", when: propertyOrder != nil, for: valueType, at: path)
+    if valueType == .integer || valueType == .number {
+      try validateBounds(for: valueType, at: path)
+    } else {
+      try rejectBounds(for: valueType, at: path)
+    }
 
     guard let enumValues else {
       return
@@ -132,6 +152,30 @@ extension FoundationModelsJSONSchema {
         "Enum value '\(value)' appears more than once."
       )
     }
+  }
+
+  private func validateBounds(for valueType: ValueType, at path: String) throws {
+    if valueType == .integer {
+      // Decoding rounds 2^53 + 1 to 2^53, so 2^53 itself can no longer be told apart from it.
+      let firstInexactInteger = 9_007_199_254_740_992.0
+      for (keyword, bound) in [("minimum", minimum), ("maximum", maximum)] {
+        guard let bound else { continue }
+        guard bound == bound.rounded(), abs(bound) < firstInexactInteger else {
+          throw invalid(
+            at: Self.appending(keyword, to: path),
+            "\(keyword) must be a whole number smaller in size than 2^53 for an integer schema."
+          )
+        }
+      }
+    }
+    if let minimum, let maximum, maximum < minimum {
+      throw invalid(at: Self.appending("maximum", to: path), "maximum must be greater than or equal to minimum.")
+    }
+  }
+
+  private func rejectBounds(for valueType: ValueType, at path: String) throws {
+    try rejectKeyword("minimum", when: minimum != nil, for: valueType, at: path)
+    try rejectKeyword("maximum", when: maximum != nil, for: valueType, at: path)
   }
 
   private func rejectKeyword(

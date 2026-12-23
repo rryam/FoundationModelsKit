@@ -164,6 +164,31 @@ struct JSONSchemaGenerationTests {
 
     #expect(schemaJSON["required"] as? [String] == [])
   }
+
+  @Test("A schema encoded by Foundation Models keeps its property order and bounds")
+  func frameworkSchemaKeepsOrderAndBounds() throws {
+    let encoded = try JSONEncoder().encode(RankedAnswer.generationSchema)
+    let document = try JSONDecoder().decode(FoundationModelsJSONSchema.self, from: encoded)
+
+    let schemaJSON = try generationSchemaJSON(document.generationSchema(rootName: "answer"))
+    let properties = try #require(schemaJSON["properties"] as? [String: [String: Any]])
+
+    #expect(schemaJSON["x-order"] as? [String] == ["reasoning", "confidence", "weight", "answer"])
+    #expect(properties["confidence"]?["minimum"] as? Int == 1)
+    #expect(properties["confidence"]?["maximum"] as? Int == 5)
+    #expect(properties["weight"]?["minimum"] as? Double == 0.5)
+    #expect(properties["weight"]?["maximum"] == nil)
+  }
+}
+
+@Generable
+private struct RankedAnswer {
+  var reasoning: String
+  @Guide(description: "Confidence from 1 to 5", .range(1...5))
+  var confidence: Int
+  @Guide(.minimum(0.5))
+  var weight: Double
+  var answer: String
 }
 
 private func generationSchemaJSON(_ schema: GenerationSchema) throws -> [String: Any] {
