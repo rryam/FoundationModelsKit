@@ -113,7 +113,7 @@ struct JSONSchemaValidationTests {
       (#"{"properties":{"a":{},"b":{}},"x-order":["a","a"]}"#, #"$["x-order"]"#),
       (#"{"type":"string","x-order":["a"]}"#, #"$["x-order"]"#),
       (#"{"type":"integer","minimum":1.5}"#, "$.minimum"),
-      (#"{"type":"integer","maximum":9223372036854775807}"#, "$.maximum"),
+      (#"{"type":"integer","maximum":9007199254740993}"#, "$.maximum"),
       (#"{"type":"number","minimum":2,"maximum":1}"#, "$.maximum"),
       (#"{"type":"string","minimum":2}"#, "$.minimum")
     ]

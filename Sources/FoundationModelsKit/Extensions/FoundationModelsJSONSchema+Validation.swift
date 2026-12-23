@@ -156,14 +156,14 @@ extension FoundationModelsJSONSchema {
 
   private func validateBounds(for valueType: ValueType, at path: String) throws {
     if valueType == .integer {
-      // Doubles represent every whole number up to this size, so larger bounds could be off by one.
-      let largestExactInteger = 9_007_199_254_740_992.0
+      // Decoding rounds 2^53 + 1 to 2^53, so 2^53 itself can no longer be told apart from it.
+      let firstInexactInteger = 9_007_199_254_740_992.0
       for (keyword, bound) in [("minimum", minimum), ("maximum", maximum)] {
         guard let bound else { continue }
-        guard bound == bound.rounded(), abs(bound) <= largestExactInteger else {
+        guard bound == bound.rounded(), abs(bound) < firstInexactInteger else {
           throw invalid(
             at: Self.appending(keyword, to: path),
-            "\(keyword) must be a whole number between -2^53 and 2^53 for an integer schema."
+            "\(keyword) must be a whole number smaller in size than 2^53 for an integer schema."
           )
         }
       }
