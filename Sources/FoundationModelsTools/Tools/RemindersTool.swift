@@ -589,7 +589,7 @@ public enum RemindersToolError: Error, LocalizedError, Sendable {
   }
 }
 
-enum RemindersToolDateFormatter {
+private enum RemindersToolDateFormatter {
   static func optionalDate(from value: String?) throws -> Date? {
     guard let value else { return nil }
     if value.lowercased() == "none" {
