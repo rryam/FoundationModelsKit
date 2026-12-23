@@ -292,7 +292,7 @@ struct FoundationModelRuntimeTests {
         .init(debugDescription: "Test context overflow")
       )
     }
-    engine.conversationSummaryOverride = {
+    engine.conversationSummaryOverride = { _ in
       await summaryProbe.markStarted()
       for await _ in summaryRelease {}
       guard summarySucceeds else {
@@ -338,7 +338,7 @@ struct FoundationModelRuntimeTests {
     let retryProbe = RetryProbe()
     var responseCallCount = 0
 
-    engine.conversationSummaryOverride = {
+    engine.conversationSummaryOverride = { _ in
       FoundationModelConversationSummary(
         summary: "The user asked a question before the context overflow.",
         keyTopics: ["context recovery"],
