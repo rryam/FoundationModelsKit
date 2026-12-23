@@ -8,6 +8,7 @@
 import Foundation
 import FoundationModels
 import Testing
+import UniformTypeIdentifiers
 @testable import FoundationModelsKit
 
 @Suite("Token Counting Tests")
@@ -134,6 +135,16 @@ struct TokenCountingTests {
       estimateTokensConservative(from: "weatherLooks up current weather for a city.")
     )
   }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
+  @Test("Data entries add no tokens")
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  func dataEntriesAddNoTokens() {
+    let entry = Transcript.Entry.data(.init(contentType: .json, content: Data("{}".utf8)))
+
+    #expect(entry.estimatedTokenCount == 0)
+  }
+  #endif
 }
 
 @Suite("Token Estimation Accuracy Tests")
