@@ -114,6 +114,12 @@ extension Transcript.Entry {
       return reasoning.segments.totalEstimatedTokenCount + toolOutputOverheadTokens
     #endif
 
+    #if canImport(FoundationModels, _version: 2.1.14)
+    case .data:
+      // Apple's tokenizer adds nothing for a data entry, whatever its size.
+      return 0
+    #endif
+
     @unknown default:
       // Return 0 for unknown entry types to avoid crashes
       return 0
