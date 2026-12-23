@@ -95,7 +95,7 @@ public actor InMemoryCalendarService: CalendarReading, CalendarMutating {
     readAccessFailure: String? = nil,
     mutationAccessFailure: String? = nil
   ) {
-    self.records = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+    self.records = Dictionary(uniqueKeysWithValues: events.map { ($0.occurrenceID, $0) })
     self.readAccess = readAccess
     self.mutationAccess = mutationAccess
     self.readAccessFailure = readAccessFailure
@@ -171,7 +171,8 @@ public actor InMemoryCalendarService: CalendarReading, CalendarMutating {
       notes: changes.notes ?? existing.notes,
       isAllDay: existing.isAllDay,
       url: existing.url,
-      hasAlarms: existing.hasAlarms
+      hasAlarms: existing.hasAlarms,
+      occurrenceDate: existing.occurrenceDate
     )
     guard record.endDate >= record.startDate else {
       throw ToolMutationOperationError(

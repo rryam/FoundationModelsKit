@@ -12,6 +12,14 @@ public struct CalendarEventRecord: Codable, Hashable, Sendable {
   public let isAllDay: Bool
   public let url: URL?
   public let hasAlarms: Bool
+  /// For an event that repeats, the date this occurrence was originally scheduled for.
+  public let occurrenceDate: Date?
+
+  /// The identifier that `calendarEvent(id:)` and `updateCalendarEvent(id:changes:)` need to find
+  /// this occurrence. It equals `id` for an event that does not repeat.
+  public var occurrenceID: String {
+    CalendarEventReference(eventIdentifier: id, occurrenceDate: occurrenceDate).text
+  }
 
   public init(
     id: String,
@@ -23,7 +31,8 @@ public struct CalendarEventRecord: Codable, Hashable, Sendable {
     notes: String? = nil,
     isAllDay: Bool = false,
     url: URL? = nil,
-    hasAlarms: Bool = false
+    hasAlarms: Bool = false,
+    occurrenceDate: Date? = nil
   ) {
     self.id = id
     self.title = title
@@ -35,6 +44,7 @@ public struct CalendarEventRecord: Codable, Hashable, Sendable {
     self.isAllDay = isAllDay
     self.url = url
     self.hasAlarms = hasAlarms
+    self.occurrenceDate = occurrenceDate
   }
 }
 
@@ -123,7 +133,7 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
   }
 
   public func calendarEvent(id: String) -> CalendarEventRecord? {
-    eventStore.event(withIdentifier: id).map { Self.record($0) }
+    event(for: CalendarEventReference(id)).map { Self.record($0) }
   }
 
   public func createCalendarEvent(_ draft: CalendarEventDraft) throws -> CalendarEventRecord {
@@ -140,7 +150,7 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     event.endDate = draft.endDate
     event.location = draft.location
     event.notes = draft.notes
-    event.calendar = calendar(named: draft.calendarName) ?? eventStore.defaultCalendarForNewEvents
+    event.calendar = try calendar(named: draft.calendarName)
 
     do {
       try eventStore.save(event, span: .thisEvent)
@@ -165,8 +175,12 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     id: String,
     changes: CalendarEventChanges
   ) throws -> CalendarEventRecord? {
-    guard let event = eventStore.event(withIdentifier: id) else {
+    let reference = CalendarEventReference(id)
+    guard let event = event(for: reference) else {
       return nil
+    }
+    guard reference.occurrenceDate != nil || !event.belongsToSeries else {
+      throw CalendarEventReference.missingOccurrence
     }
 
     if let title = changes.title {
@@ -201,12 +215,46 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
       )
     }
 
-    return Self.record(event, identifier: id)
+    return Self.record(
+      event,
+      identifier: reference.occurrenceDate == nil ? id : event.eventIdentifier ?? reference.eventIdentifier
+    )
   }
 
-  private func calendar(named name: String?) -> EKCalendar? {
-    guard let name else { return nil }
-    return eventStore.calendars(for: .event).first { $0.title == name }
+  private func event(for reference: CalendarEventReference) -> EKEvent? {
+    guard let event = eventStore.event(withIdentifier: reference.eventIdentifier) else {
+      return nil
+    }
+    guard let occurrenceDate = reference.occurrenceDate,
+      !reference.matches(
+        eventIdentifier: event.eventIdentifier, occurrenceDate: event.occurrenceDate)
+    else {
+      return event
+    }
+
+    // An occurrence keeps its original date after it is moved, so look around that date as well.
+    let margin: TimeInterval = 31 * 86_400
+    let predicate = eventStore.predicateForEvents(
+      withStart: occurrenceDate.addingTimeInterval(-margin),
+      end: occurrenceDate.addingTimeInterval(margin),
+      calendars: event.calendar.map { [$0] }
+    )
+    return eventStore.events(matching: predicate).first {
+      reference.matches(eventIdentifier: $0.eventIdentifier, occurrenceDate: $0.occurrenceDate)
+    }
+  }
+
+  private func calendar(named name: String?) throws -> EKCalendar? {
+    let calendars = eventStore.calendars(for: .event)
+    let defaultCalendar = eventStore.defaultCalendarForNewEvents
+    let id = try NamedListMatch.id(
+      named: name,
+      in: calendars.map(NamedListMatch.Candidate.init),
+      defaultID: defaultCalendar?.calendarIdentifier,
+      kind: "calendar"
+    )
+    guard let id else { return defaultCalendar }
+    return calendars.first { $0.calendarIdentifier == id }
   }
 
   private static func record(_ event: EKEvent, identifier: String? = nil) -> CalendarEventRecord {
@@ -220,7 +268,24 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
       notes: event.notes,
       isAllDay: event.isAllDay,
       url: event.url,
-      hasAlarms: !(event.alarms?.isEmpty ?? true)
+      hasAlarms: !(event.alarms?.isEmpty ?? true),
+      occurrenceDate: event.belongsToSeries ? event.occurrenceDate : nil
+    )
+  }
+}
+
+extension EKEvent {
+  fileprivate var belongsToSeries: Bool {
+    hasRecurrenceRules || isDetached
+  }
+}
+
+extension NamedListMatch.Candidate {
+  init(_ calendar: EKCalendar) {
+    self.init(
+      id: calendar.calendarIdentifier,
+      title: calendar.title,
+      isWritable: calendar.allowsContentModifications
     )
   }
 }

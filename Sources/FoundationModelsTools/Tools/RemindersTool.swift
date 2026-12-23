@@ -79,10 +79,7 @@ public struct RemindersReadTool: Tool {
         "   List: \(reminder.listName)"
       ]
       if let dueDate = reminder.dueDate {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        lines.append("   Due: \(formatter.string(from: dueDate))")
+        lines.append("   Due: \(ToolDateFormat().string(from: dueDate))")
       }
       if reminder.priority != .none {
         lines.append("   Priority: \(reminder.priority.rawValue.capitalized)")
@@ -178,7 +175,7 @@ public struct RemindersMutationTool: Tool {
     arguments: Arguments
   ) async throws -> ToolMutationExecution<ReminderRecord> {
     let prepared = try prepare(arguments)
-    let request = mutationRequest(for: prepared)
+    let request = try await mutationRequest(for: prepared)
     let service = service
     let now = now
 
@@ -186,22 +183,7 @@ public struct RemindersMutationTool: Tool {
       request,
       resourceID: { $0.id },
       operation: {
-        let authorized: Bool
-        do {
-          authorized = try await service.requestRemindersMutationAccess()
-        } catch {
-          throw ToolMutationOperationError(
-            failureDescription: error.localizedDescription,
-            commitState: .notAttempted
-          )
-        }
-
-        guard authorized else {
-          throw ToolMutationOperationError(
-            failureDescription: RemindersToolError.accessDenied.localizedDescription,
-            commitState: .notAttempted
-          )
-        }
+        try await Self.authorize(service)
 
         do {
           let record: ReminderRecord?
@@ -233,6 +215,25 @@ public struct RemindersMutationTool: Tool {
         }
       }
     )
+  }
+
+  private static func authorize(_ service: any RemindersMutating) async throws {
+    let authorized: Bool
+    do {
+      authorized = try await service.requestRemindersMutationAccess()
+    } catch {
+      throw ToolMutationOperationError(
+        failureDescription: error.localizedDescription,
+        commitState: .notAttempted
+      )
+    }
+
+    guard authorized else {
+      throw ToolMutationOperationError(
+        failureDescription: RemindersToolError.accessDenied.localizedDescription,
+        commitState: .notAttempted
+      )
+    }
   }
 
   public func call(arguments: Arguments) async throws -> GeneratedContent {
@@ -318,7 +319,40 @@ public struct RemindersMutationTool: Tool {
     return priority
   }
 
-  private func mutationRequest(for mutation: PreparedMutation) -> ToolMutationRequest {
+  private func mutationRequest(for mutation: PreparedMutation) async throws -> ToolMutationRequest {
+    let id: String
+    switch mutation {
+    case .create: return mutationRequest(for: mutation, reminder: nil)
+    case .complete(let reminderID), .update(let reminderID, _), .delete(let reminderID):
+      id = reminderID
+    }
+
+    guard let reader = service as? any RemindersReading else {
+      return mutationRequest(for: mutation, reminder: nil)
+    }
+    do {
+      try await Self.authorize(service)
+      guard try await reader.requestRemindersReadAccess() else {
+        return mutationRequest(for: mutation, reminder: nil)
+      }
+      guard let reminder = try await reader.reminder(id: id) else {
+        throw RemindersToolError.reminderNotFound
+      }
+      return mutationRequest(for: mutation, reminder: reminder)
+    } catch {
+      throw executor.failure(
+        request: mutationRequest(for: mutation, reminder: nil),
+        message: error.localizedDescription,
+        commitState: .notAttempted
+      )
+    }
+  }
+
+  /// `reminder` is the item being changed, or `nil` when the injected service cannot read reminders.
+  private func mutationRequest(
+    for mutation: PreparedMutation,
+    reminder: ReminderRecord?
+  ) -> ToolMutationRequest {
     switch mutation {
     case .create(let draft):
       ToolMutationRequest(
@@ -331,26 +365,39 @@ public struct RemindersMutationTool: Tool {
       ToolMutationRequest(
         toolName: name,
         action: "complete",
-        summary: "Mark reminder '\(id)' complete",
+        summary: "Mark reminder '\(reminder?.title ?? id)' complete",
+        details: currentDetails(of: reminder),
         resourceID: id
       )
     case .update(let id, let changes):
       ToolMutationRequest(
         toolName: name,
         action: "update",
-        summary: "Update reminder '\(changes.title ?? id)'",
-        details: mutationDetails(for: changes),
+        summary: "Update reminder '\(reminder?.title ?? id)'",
+        details: currentDetails(of: reminder) + mutationDetails(for: changes),
         resourceID: id
       )
     case .delete(let id):
       ToolMutationRequest(
         toolName: name,
         action: "delete",
-        summary: "Delete reminder '\(id)'",
+        summary: "Delete reminder '\(reminder?.title ?? id)'",
+        details: currentDetails(of: reminder),
         resourceID: id,
         isDestructive: true
       )
     }
+  }
+
+  private func currentDetails(of reminder: ReminderRecord?) -> [ToolMutationDetail] {
+    guard let reminder else { return [] }
+    return [
+      ToolMutationDetail(label: "Reminder", value: reminder.title),
+      ToolMutationDetail(label: "List", value: reminder.listName),
+      reminder.dueDate.map {
+        ToolMutationDetail(label: "Current Due", value: ToolDateFormat().string(from: $0))
+      }
+    ].compactMap { $0 }
   }
 
   private func mutationDetails(for draft: ReminderDraft) -> [ToolMutationDetail] {
@@ -542,7 +589,7 @@ public enum RemindersToolError: Error, LocalizedError, Sendable {
   }
 }
 
-private enum RemindersToolDateFormatter {
+enum RemindersToolDateFormatter {
   static func optionalDate(from value: String?) throws -> Date? {
     guard let value else { return nil }
     if value.lowercased() == "none" {
@@ -555,34 +602,15 @@ private enum RemindersToolDateFormatter {
   }
 
   static func date(from value: String) -> Date? {
-    let formatter = DateFormatter()
-    formatter.timeZone = .current
-
-    for format in [
-      "yyyy-MM-dd HH:mm:ss",
-      "yyyy-MM-dd HH:mm",
-      "yyyy-MM-dd",
-      "MM/dd/yyyy HH:mm:ss",
-      "MM/dd/yyyy HH:mm",
-      "MM/dd/yyyy"
-    ] {
-      formatter.dateFormat = format
-      if let date = formatter.date(from: value) {
-        return date
-      }
+    var text = value
+    if let match = value.wholeMatch(of: /(\d{1,2})\/(\d{1,2})\/(\d{4})( .*)?/) {
+      text = "\(match.3)-\(match.1)-\(match.2)\(match.4 ?? "")"
     }
-
-    let isoFormatter = ISO8601DateFormatter()
-    isoFormatter.timeZone = .current
-    return isoFormatter.date(from: value)
+    return ToolDateFormat().date(from: text) ?? ISO8601DateFormatter().date(from: value)
   }
 
   static func string(from date: Date?) -> String {
-    guard let date else { return "" }
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    formatter.timeZone = .current
-    return formatter.string(from: date)
+    date.map { ToolDateFormat().string(from: $0) } ?? ""
   }
 }
 
