@@ -13,9 +13,11 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
         let imageAttachments: [FoundationModelImageAttachmentDescriptor]
         let source: FoundationModelInvocationSource
         let localeIdentifier: String?
+        let providerIdentifier: String?
 
         init(
             request: FoundationModelTextGenerationRequest,
+            providerIdentifier: String?,
             imageAttachmentInspector: FoundationModelImageAttachmentInspector
         ) throws {
             self.prompt = request.prompt
@@ -29,6 +31,7 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
             )
             self.source = request.context.source
             self.localeIdentifier = request.context.localeIdentifier
+            self.providerIdentifier = providerIdentifier
         }
     }
 
@@ -36,6 +39,7 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
 
     private let recordsByKey: [RequestKey: [FoundationModelTextGenerationRecord]]
     private let imageAttachmentInspector: FoundationModelImageAttachmentInspector
+    private let providerIdentifier: String?
     private var consumedCounts: [RequestKey: Int] = [:]
 
     public init(cassette: FoundationModelTextGenerationCassette) throws {
@@ -48,6 +52,20 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
     public init(
         cassette: FoundationModelTextGenerationCassette,
         imageAttachmentPolicy: FoundationModelImageAttachmentPolicy
+    ) throws {
+        try self.init(
+            cassette: cassette,
+            providerIdentifier: nil,
+            imageAttachmentPolicy: imageAttachmentPolicy
+        )
+    }
+
+    /// Replays only the recordings made with the named provider, or, when the name is nil, only those
+    /// made without one.
+    public init(
+        cassette: FoundationModelTextGenerationCassette,
+        providerIdentifier: String?,
+        imageAttachmentPolicy: FoundationModelImageAttachmentPolicy = .default
     ) throws {
         guard FoundationModelTextGenerationCassette.supportedFormatVersions.contains(
             cassette.formatVersion
@@ -69,6 +87,7 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
             }
             let key = try RequestKey(
                 request: record.request,
+                providerIdentifier: record.providerIdentifier,
                 imageAttachmentInspector: imageAttachmentInspector
             )
             recordsByKey[key, default: []].append(record)
@@ -77,6 +96,7 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
         self.fingerprint = cassette.fingerprint
         self.recordsByKey = recordsByKey
         self.imageAttachmentInspector = imageAttachmentInspector
+        self.providerIdentifier = providerIdentifier
     }
 
     public func generateText(
@@ -84,6 +104,7 @@ public actor FoundationModelReplayTextGenerator: FoundationModelTextGenerating {
     ) async throws -> FoundationModelTextGenerationResult {
         let key = try RequestKey(
             request: request,
+            providerIdentifier: providerIdentifier,
             imageAttachmentInspector: imageAttachmentInspector
         )
         let fingerprint = try Self.fingerprint(key)
