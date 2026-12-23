@@ -28,6 +28,35 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
   public let minimum: Double?
   public let maximum: Double?
 
+  public convenience init(
+    title: String? = nil,
+    description: String? = nil,
+    type: String? = nil,
+    properties: [String: FoundationModelsJSONSchema]? = nil,
+    required: [String]? = nil,
+    additionalProperties: Bool? = nil,
+    items: FoundationModelsJSONSchema? = nil,
+    minimumItems: Int? = nil,
+    maximumItems: Int? = nil,
+    enumValues: [String]? = nil
+  ) {
+    self.init(
+      title: title,
+      description: description,
+      type: type,
+      properties: properties,
+      required: required,
+      additionalProperties: additionalProperties,
+      items: items,
+      minimumItems: minimumItems,
+      maximumItems: maximumItems,
+      enumValues: enumValues,
+      propertyOrder: nil,
+      minimum: nil,
+      maximum: nil
+    )
+  }
+
   public init(
     title: String? = nil,
     description: String? = nil,
@@ -39,9 +68,9 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
     minimumItems: Int? = nil,
     maximumItems: Int? = nil,
     enumValues: [String]? = nil,
-    propertyOrder: [String]? = nil,
-    minimum: Double? = nil,
-    maximum: Double? = nil
+    propertyOrder: [String]?,
+    minimum: Double?,
+    maximum: Double?
   ) {
     self.title = title
     self.description = description
