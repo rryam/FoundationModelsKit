@@ -4,7 +4,7 @@ import FoundationModels
 @MainActor
 public final class FoundationModelConversationEngine {
     public var onStateChange: (@MainActor () -> Void)?
-    public private(set) var session: LanguageModelSession
+    public internal(set) var session: LanguageModelSession
     public private(set) var sessionCount: Int = 1
     public private(set) var currentTokenCount: Int = 0
     public private(set) var currentTokenUsage: ModelTokenUsage?
@@ -386,6 +386,14 @@ private extension FoundationModelConversationEngine {
         generationOptions: FoundationModelGenerationOptions?,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
+        #if DEBUG
+        if let responseOverride {
+            let response = try await responseOverride(prompt, generationOptions)
+            onPartialResponse?(response)
+            return response
+        }
+        #endif
+
         if let generationOptions {
             return try await streamWithGenerationOptions(
                 prompt: prompt,

@@ -114,9 +114,9 @@ struct FoundationModelRuntimeTests {
     #endif
   }
 
-  @Test("Clear preserves recovered summary context")
+  @Test("Clear discards recovered summary context")
   @MainActor
-  func clearPreservesRecoveredSummaryContext() {
+  func clearDiscardsRecoveredSummaryContext() {
     let engine = FoundationModelConversationEngine(
       configuration: FoundationModelConversationConfiguration(
         baseInstructions: "Answer from the original system prompt.",
@@ -139,9 +139,13 @@ struct FoundationModelRuntimeTests {
     #expect(recoveredInstructions.contains("Answer from the original system prompt."))
     #expect(recoveredInstructions.contains("The user is extracting reusable runtime APIs."))
 
-    engine.clear()
+    engine.rebuild(tools: [])
 
     #expect(engine.currentSessionInstructions == recoveredInstructions)
+
+    engine.clear()
+
+    #expect(engine.currentSessionInstructions == "Answer from the original system prompt.")
 
     engine.rebuild(baseInstructions: "Use the new explicit baseline.")
 
