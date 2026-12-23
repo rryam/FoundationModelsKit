@@ -35,11 +35,6 @@ private let toolDefinitionOverheadTokens = 8
 /// Tool output overhead in tokens
 private let toolOutputOverheadTokens = 3
 
-#if canImport(FoundationModels, _version: 2.1.14)
-/// Apple's tokenizer counts one token for a data entry, whatever the size of its content
-private let dataEntryTokens = 1
-#endif
-
 // MARK: - Token Counting Extensions
 
 // MARK: - Private Helpers
@@ -100,7 +95,8 @@ extension Transcript.Entry {
 
     #if canImport(FoundationModels, _version: 2.1.14)
     case .data:
-      return dataEntryTokens
+      // Apple's tokenizer adds nothing for a data entry, whatever its size.
+      return 0
     #endif
 
     @unknown default:

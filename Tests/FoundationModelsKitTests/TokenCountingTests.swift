@@ -137,12 +137,12 @@ struct TokenCountingTests {
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
-  @Test("Data entries are counted")
+  @Test("Data entries add no tokens")
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
-  func dataEntriesAreCounted() {
+  func dataEntriesAddNoTokens() {
     let entry = Transcript.Entry.data(.init(contentType: .json, content: Data("{}".utf8)))
 
-    #expect(entry.estimatedTokenCount == 1)
+    #expect(entry.estimatedTokenCount == 0)
   }
   #endif
 }
