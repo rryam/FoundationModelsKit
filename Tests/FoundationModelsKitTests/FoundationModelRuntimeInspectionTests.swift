@@ -22,14 +22,13 @@ func quotaInspectionReportsSystemAsNotApplicable() {
 }
 
 @Test(
-    "Unconfirmed managed entitlement makes PCC non-runnable",
+    "Missing managed entitlement makes PCC non-runnable",
     arguments: [
         (FoundationModelRuntimeAuthorization.missing, FoundationModelRuntimeUnavailableReason.missingEntitlement),
-        (.unknown, .unknown),
         (.notRequired, .unknown)
     ]
 )
-func unconfirmedEntitlementMakesPCCNonRunnable(
+func missingEntitlementMakesPCCNonRunnable(
     authorization: FoundationModelRuntimeAuthorization,
     expectedReason: FoundationModelRuntimeUnavailableReason
 ) {
@@ -49,7 +48,7 @@ func unconfirmedEntitlementMakesPCCNonRunnable(
     "Skipped PCC quota preserves the authorization failure reason",
     arguments: [
         (FoundationModelRuntimeAuthorization.missing, FoundationModelRuntimeUnavailableReason.missingEntitlement),
-        (.unknown, .unknown)
+        (.notRequired, .unknown)
     ]
 )
 func skippedPCCQuotaPreservesAuthorizationReason(
@@ -71,12 +70,39 @@ func skippedPCCQuotaPreservesAuthorizationReason(
     #expect(result.unavailableReason == expectedReason)
 }
 
-@Test("PCC quota remains inspectable while authorized inference is unavailable")
-func authorizedPCCQuotaIgnoresInferenceAvailability() {
+@Test("An entitlement that cannot be read does not block PCC")
+func unreadableEntitlementDoesNotBlockPCC() {
+    let status = FoundationModelRuntimeStatus(
+        runtime: .privateCloudCompute,
+        isAvailable: true,
+        authorization: .unknown
+    )
+    let report = FoundationModelEnvironmentDiagnostics(
+        inspector: FixedStatusInspector(status: status),
+        environment: FoundationModelRuntimeEnvironment(
+            operatingSystemName: "iOS",
+            operatingSystemVersion: "27.2.0",
+            localeIdentifier: "en_US",
+            processKind: .native
+        )
+    ).report(for: .privateCloudCompute)
+
+    #expect(status.isRunnableInCurrentProcess)
+    #expect(status.authorization == .unknown)
+    #expect(status.reason == nil)
+    #expect(report.canAttemptRequest)
+    #expect(report.issues.isEmpty)
+}
+
+@Test(
+    "PCC quota remains inspectable while inference is unavailable",
+    arguments: [FoundationModelRuntimeAuthorization.granted, .unknown]
+)
+func pccQuotaIgnoresInferenceAvailability(authorization: FoundationModelRuntimeAuthorization) {
     let runtimeStatus = FoundationModelRuntimeStatus(
         runtime: .privateCloudCompute,
         isAvailable: false,
-        authorization: .granted,
+        authorization: authorization,
         reason: .systemNotReady
     )
 
@@ -142,6 +168,16 @@ func unsupportedOrUnavailableRuntimesRemainNonRunnable() {
 
     #expect(!unavailable.isRunnableInCurrentProcess)
     #expect(!unsupported.isRunnableInCurrentProcess)
+}
+
+private struct FixedStatusInspector: FoundationModelRuntimeInspecting {
+    let status: FoundationModelRuntimeStatus
+
+    func status(for runtime: FoundationModelRuntime) -> FoundationModelRuntimeStatus { status }
+
+    func quotaUsage(for runtime: FoundationModelRuntime) -> FoundationModelQuotaUsage {
+        FoundationModelQuotaUsage(runtime: runtime, status: .unavailable)
+    }
 }
 
 private struct StubRuntimeInspector: FoundationModelRuntimeInspecting {

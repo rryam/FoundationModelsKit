@@ -36,11 +36,13 @@ let onDevice = inspector.status(for: .onDevice)
 let pcc = inspector.status(for: .privateCloudCompute)
 
 if pcc.isRunnableInCurrentProcess {
-    print("PCC is available and authorized.")
+    print("Nothing blocks a PCC request.")
 } else {
     print("PCC unavailable: \(pcc.reason?.rawValue ?? "unknown")")
 }
 ```
+
+The entitlement can be read only on macOS. iOS has no public API for it, so `pcc.authorization` is `.unknown` there and the inspector doesn't report PCC as blocked. An app without the entitlement finds out when its request fails.
 
 ### Environment Diagnostics
 

@@ -22,6 +22,10 @@ public struct FoundationModelRuntimeStatus: FoundationModelCapabilityResult, Sen
     public let runtime: FoundationModelRuntime
     public let isSupported: Bool
     public let isAvailable: Bool
+    /// True when nothing observable blocks a request from this process.
+    ///
+    /// When `authorization` is `.unknown`, which it always is for Private Cloud Compute outside macOS,
+    /// the app may still lack the entitlement, and only a request can tell.
     public let isRunnableInCurrentProcess: Bool
     public let authorization: FoundationModelRuntimeAuthorization
     public let reason: FoundationModelRuntimeUnavailableReason?
@@ -48,11 +52,14 @@ public struct FoundationModelRuntimeStatus: FoundationModelCapabilityResult, Sen
         self.runtime = runtime
         self.isSupported = isSupported
         self.isAvailable = isAvailable
-        let hasRequiredAuthorization = authorization == .granted
-            || (runtime == .onDevice && authorization == .notRequired)
+        let mayBeAuthorized = switch authorization {
+        case .granted, .unknown: true
+        case .notRequired: runtime == .onDevice
+        case .missing: false
+        }
         self.isRunnableInCurrentProcess = isSupported
             && isAvailable
-            && hasRequiredAuthorization
+            && mayBeAuthorized
         self.authorization = authorization
         self.reason = reason ?? Self.authorizationReason(
             runtime: runtime,
@@ -97,9 +104,9 @@ public struct FoundationModelRuntimeStatus: FoundationModelCapabilityResult, Sen
         switch authorization {
         case .missing:
             return .missingEntitlement
-        case .unknown, .notRequired:
+        case .notRequired:
             return .unknown
-        case .granted:
+        case .granted, .unknown:
             return nil
         }
     }
