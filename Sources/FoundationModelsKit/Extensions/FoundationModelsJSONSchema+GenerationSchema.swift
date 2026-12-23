@@ -60,9 +60,21 @@ extension FoundationModelsJSONSchema {
         }
         return DynamicGenerationSchema(type: String.self)
       case .integer:
-        return DynamicGenerationSchema(type: Int.self)
+        return DynamicGenerationSchema(
+          type: Int.self,
+          guides: [
+            document.minimum.map { .minimum(Int($0)) },
+            document.maximum.map { .maximum(Int($0)) }
+          ].compactMap(\.self)
+        )
       case .number:
-        return DynamicGenerationSchema(type: Double.self)
+        return DynamicGenerationSchema(
+          type: Double.self,
+          guides: [
+            document.minimum.map { .minimum($0) },
+            document.maximum.map { .maximum($0) }
+          ].compactMap(\.self)
+        )
       case .boolean:
         return DynamicGenerationSchema(type: Bool.self)
       }
@@ -77,7 +89,7 @@ extension FoundationModelsJSONSchema {
       let requiredProperties = Set(document.required ?? [])
       var convertedProperties: [DynamicGenerationSchema.Property] = []
 
-      for propertyName in properties.keys.sorted() {
+      for propertyName in document.propertyOrder ?? properties.keys.sorted() {
         guard let propertySchema = properties[propertyName] else {
           continue
         }

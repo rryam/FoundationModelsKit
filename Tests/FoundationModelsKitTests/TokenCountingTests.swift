@@ -8,6 +8,7 @@
 import Foundation
 import FoundationModels
 import Testing
+import UniformTypeIdentifiers
 @testable import FoundationModelsKit
 
 @Suite("Token Counting Tests")
@@ -134,6 +135,16 @@ struct TokenCountingTests {
       estimateTokensConservative(from: "weatherLooks up current weather for a city.")
     )
   }
+
+  #if canImport(FoundationModels, _version: 2.1.14)
+  @Test("Data entries add no tokens")
+  @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
+  func dataEntriesAddNoTokens() {
+    let entry = Transcript.Entry.data(.init(contentType: .json, content: Data("{}".utf8)))
+
+    #expect(entry.estimatedTokenCount == 0)
+  }
+  #endif
 }
 
 @Suite("Token Estimation Accuracy Tests")
@@ -173,8 +184,46 @@ struct TokenEstimationAccuracyTests {
   func unicodeCharactersHandled() {
     let text = "你好, world! 👋" // This string contains CJK characters and emoji.
     let tokens = estimateTokens(from: text)
-    // The string has 12 characters (grapheme clusters). Expected tokens: ceil(12 / 4.75) = 3
-    #expect(tokens >= 2 && tokens <= 4)
+    // Apple's tokenizer counts 5.
+    #expect(tokens >= 4 && tokens <= 7)
+  }
+
+  struct MeasuredSample: Sendable {
+    let text: String
+    let tokensPerCharacter: Double
+  }
+
+  /// Rates measured with `SystemLanguageModel.tokenCount(for:)`, without the prompt's own 9 tokens.
+  static let measuredSamples: [MeasuredSample] = [
+    MeasuredSample(text: "The harbour town kept its records in a small stone office near the pier.", tokensPerCharacter: 0.211),
+    MeasuredSample(text: "港町の記録は桟橋の近くの小さな石造りの事務所に保管され、書記が名前を書き写していた。", tokensPerCharacter: 0.662),
+    MeasuredSample(text: "港口小镇的记录保存在码头附近一间小石屋办公室里，书记员在那里抄写名字。", tokensPerCharacter: 0.792),
+    MeasuredSample(text: "항구 마을은 부두 근처의 작은 석조 사무실에 기록을 보관했고", tokensPerCharacter: 0.606),
+    MeasuredSample(text: "Портовый город хранил свои записи в маленькой каменной конторе у причала", tokensPerCharacter: 0.269),
+    MeasuredSample(text: "בחורף חזרו הסירות מוקדם. עיר הנמל שמרה את רשומותיה במשרד אבן קטן", tokensPerCharacter: 0.485),
+    MeasuredSample(text: #"{"id":4821,"ok":true,"xy":[1,2,3],"name":"Ada","tags":["a","b"],"score":0.75},"#, tokensPerCharacter: 0.463)
+  ]
+
+  @Test("Estimates track Apple's tokenizer", arguments: measuredSamples)
+  func estimatesTrackTokenizer(sample: MeasuredSample) {
+    let characterCount = Double(sample.text.count)
+    let measured: Double = characterCount * sample.tokensPerCharacter
+    let lowerLimit: Double = measured * 0.75
+    let upperLimit: Double = measured * 1.4
+    let estimate = Double(estimateTokens(from: sample.text))
+
+    #expect(estimate >= lowerLimit)
+    #expect(estimate <= upperLimit)
+  }
+
+  @Test("Digits cost the same in every script")
+  func digitsCostTheSameInEveryScript() {
+    let ascii: Int = estimateTokens(from: "482190377")
+    let arabic: Int = estimateTokens(from: "٤٨٢١٩٠٣٧٧")
+    let devanagari: Int = estimateTokens(from: "४८२१९०३७७")
+
+    #expect(arabic == ascii)
+    #expect(devanagari == ascii)
   }
 
   @Test("Newlines are handled")
