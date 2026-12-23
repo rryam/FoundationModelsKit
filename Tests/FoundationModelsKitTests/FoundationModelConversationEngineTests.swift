@@ -1,0 +1,201 @@
+import Foundation
+import FoundationModels
+import Testing
+@testable import FoundationModelsKit
+
+@Suite("Foundation Model Conversation Engine Tests")
+@MainActor
+struct FoundationModelConversationEngineTests {
+  @Test("Clearing at any point of a send keeps the old chat out of the new session", arguments: ClearPoint.allCases)
+  func clearKeepsOldChatOut(point: ClearPoint) async throws {
+    let engine = makeEngine(enableSlidingWindow: point == .duringTrimming)
+    engine.session = LanguageModelSession(
+      model: .default,
+      transcript: Transcript(entries: makeTurns(point == .duringTrimming ? 200 : 2))
+    )
+    var clearedSession: LanguageModelSession?
+    var prompts: [String] = []
+    var partials: [String] = []
+    let clear = { @MainActor in
+      engine.clear()
+      clearedSession = engine.session
+    }
+
+    engine.conversationSummaryOverride = { _ in
+      if point == .duringSummary { clear() }
+      return FoundationModelConversationSummary(summary: "SECRET summary", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { prompt, _ in
+      prompts.append(prompt)
+      if point == .duringFirstResponse || (point == .duringRetry && prompts.count == 2) { clear() }
+      if point != .duringTrimming, prompts.count == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      if point == .afterRetryResponse { Task { @MainActor in clear() } }
+      return "SECRET reply"
+    }
+    if point == .duringTrimming {
+      engine.onStateChange = {
+        guard engine.isApplyingWindow, clearedSession == nil else { return }
+        clearedSession = engine.session
+        Task { @MainActor in clear() }
+      }
+    }
+
+    let result = await Task { @MainActor in
+      try await engine.sendStreamingMessage("SECRET question") { partials.append($0) }
+    }.result
+    if point == .afterRecovery { clear() }
+
+    if point == .afterRecovery {
+      #expect(try result.get() == "SECRET reply")
+    } else {
+      #expect(throws: CancellationError.self) { try result.get() }
+      #expect(partials.isEmpty || point == .afterRetryResponse)
+    }
+    #expect(prompts.count == point.expectedPromptCount)
+    #expect(engine.session === clearedSession)
+    #expect(engine.currentSessionInstructions == "Answer briefly.")
+    #expect(!Array(engine.session.transcript).description.contains("SECRET"))
+    #expect(engine.currentTokenCount == 0)
+    #expect(engine.sessionCount == 1)
+    #expect(!engine.isApplyingWindow)
+    #expect(!engine.isSummarizing)
+  }
+
+  @Test("Recovery splits a conversation larger than the context and carries the summary forward")
+  func recoverySplitsLongConversation() async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(600)))
+    var summaryPrompts: [String] = []
+    var responseCount = 0
+    engine.conversationSummaryOverride = { prompt in
+      summaryPrompts.append(prompt)
+      return FoundationModelConversationSummary(
+        summary: "part \(summaryPrompts.count)", keyTopics: [], userPreferences: []
+      )
+    }
+    engine.responseOverride = { _, _ in
+      responseCount += 1
+      if responseCount == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "ok"
+    }
+
+    #expect(try await engine.sendMessage("Continue") == "ok")
+
+    #expect(summaryPrompts.count > 1)
+    #expect(summaryPrompts.first?.contains("SECRET 0:") == true)
+    #expect(summaryPrompts.last?.contains("SECRET 599:") == true)
+    for (index, prompt) in summaryPrompts.enumerated().dropFirst() {
+      #expect(prompt.contains("part \(index)"))
+    }
+    #expect(engine.currentSessionInstructions.contains("part \(summaryPrompts.count)"))
+  }
+
+  @Test("A second recovery passes the earlier summary to the summarizer")
+  func secondRecoveryKeepsEarlierSummary() async throws {
+    let engine = makeEngine()
+    engine.applyRecoveredConversationSummary(
+      FoundationModelConversationSummary(
+        summary: "The dog is named Pepper.", keyTopics: ["pets"], userPreferences: ["Short answers"]
+      )
+    )
+    var summaryPrompt = ""
+    var responseCount = 0
+    engine.conversationSummaryOverride = { prompt in
+      summaryPrompt = prompt
+      return FoundationModelConversationSummary(summary: "Merged", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { _, _ in
+      responseCount += 1
+      if responseCount == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "ok"
+    }
+
+    _ = try await engine.sendMessage("Continue")
+
+    #expect(summaryPrompt.contains("The dog is named Pepper."))
+    #expect(summaryPrompt.contains("pets"))
+    #expect(summaryPrompt.contains("Short answers"))
+  }
+
+  @Test("Trimming never keeps a reply without its prompt")
+  func trimmingKeepsWholeTurns() async {
+    let entries = makeTurns(30)
+    let transcript = Transcript(entries: entries)
+
+    for budget in stride(from: 200, through: 1_000, by: 25) {
+      let estimated = transcript.foundationModelsKitEstimatedEntriesWithinTokenBudget(budget)
+      let counted = await transcript.entriesWithinTokenBudget(budget, using: .default)
+      for window in [estimated, counted] {
+        #expect(window == Array(entries.suffix(window.count)))
+        if let first = window.first {
+          guard case .prompt = first else {
+            Issue.record("Window for budget \(budget) starts with a reply")
+            continue
+          }
+        }
+      }
+    }
+  }
+
+  @Test("A window that removes nothing keeps the live session")
+  func windowWithoutRemovalsKeepsSession() async throws {
+    let engine = makeEngine(enableSlidingWindow: true, windowThreshold: 0)
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(4)))
+    engine.responseOverride = { _, _ in "ok" }
+    let session = engine.session
+
+    _ = try await engine.sendMessage("Continue")
+
+    #expect(engine.session === session)
+    #expect(engine.sessionCount == 1)
+  }
+
+  enum ClearPoint: CaseIterable, Sendable {
+    case duringTrimming, duringFirstResponse, duringSummary, duringRetry, afterRetryResponse, afterRecovery
+
+    var expectedPromptCount: Int {
+      switch self {
+      case .duringTrimming: 0
+      case .duringFirstResponse, .duringSummary: 1
+      case .duringRetry, .afterRetryResponse, .afterRecovery: 2
+      }
+    }
+  }
+
+  private func makeEngine(
+    enableSlidingWindow: Bool = false,
+    windowThreshold: Double = 0.70
+  ) -> FoundationModelConversationEngine {
+    FoundationModelConversationEngine(
+      configuration: FoundationModelConversationConfiguration(
+        baseInstructions: "Answer briefly.",
+        summaryInstructions: "Summarize.",
+        summaryPromptPreamble: "Summary:",
+        conversationUserLabel: "User:",
+        conversationAssistantLabel: "Assistant:",
+        continuationNote: "Continue.",
+        enableSlidingWindow: enableSlidingWindow,
+        windowThreshold: windowThreshold
+      )
+    )
+  }
+
+  private func makeTurns(_ count: Int) -> [Transcript.Entry] {
+    (0..<count).flatMap { index in
+      [
+        Transcript.Entry.prompt(.init(segments: [
+          .text(.init(content: "SECRET \(index): The harbour town kept its records in a stone office near the pier."))
+        ])),
+        .response(.init(assetIDs: [], segments: [
+          .text(.init(content: "Noted \(index). The clerk copied every name into a second book."))
+        ]))
+      ]
+    }
+  }
+}

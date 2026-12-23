@@ -4,7 +4,7 @@ import FoundationModels
 @MainActor
 public final class FoundationModelConversationEngine {
     public var onStateChange: (@MainActor () -> Void)?
-    public private(set) var session: LanguageModelSession
+    public internal(set) var session: LanguageModelSession
     public private(set) var sessionCount: Int = 1
     public private(set) var currentTokenCount: Int = 0
     public private(set) var currentTokenUsage: ModelTokenUsage?
@@ -34,7 +34,7 @@ public final class FoundationModelConversationEngine {
     private var activeResponseID: UUID?
     private var sessionResetID = UUID()
     #if DEBUG
-    var conversationSummaryOverride: (() async throws -> FoundationModelConversationSummary)?
+    var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
     var responseOverride: ((String, FoundationModelGenerationOptions?) async throws -> String)?
     #endif
 
@@ -386,6 +386,14 @@ private extension FoundationModelConversationEngine {
         generationOptions: FoundationModelGenerationOptions?,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
+        #if DEBUG
+        if let responseOverride {
+            let response = try await responseOverride(prompt, generationOptions)
+            onPartialResponse?(response)
+            return response
+        }
+        #endif
+
         if let generationOptions {
             return try await streamWithGenerationOptions(
                 prompt: prompt,
@@ -590,19 +598,6 @@ private extension FoundationModelConversationEngine {
     }
 
     func generateConversationSummary() async throws -> FoundationModelConversationSummary {
-        #if DEBUG
-        if let conversationSummaryOverride {
-            return try await conversationSummaryOverride()
-        }
-        #endif
-
-        let summarySession = FoundationModelSessionFactory.makeSession(
-            runtime: .onDevice,
-            model: model,
-            tools: [],
-            instructions: configuration.summaryInstructions
-        )
-
         let conversationText = FoundationModelConversationContextBuilder.conversationText(
             from: session.transcript,
             userLabel: configuration.conversationUserLabel,
@@ -614,6 +609,18 @@ private extension FoundationModelConversationEngine {
         \(conversationText)
         """
 
+        #if DEBUG
+        if let conversationSummaryOverride {
+            return try await conversationSummaryOverride(summaryPrompt)
+        }
+        #endif
+
+        let summarySession = FoundationModelSessionFactory.makeSession(
+            runtime: .onDevice,
+            model: model,
+            tools: [],
+            instructions: configuration.summaryInstructions
+        )
         let summaryResponse = try await summarySession.respond(
             to: Prompt(summaryPrompt),
             generating: FoundationModelConversationSummary.self
