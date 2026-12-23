@@ -175,7 +175,7 @@ public struct LocationTool: Tool {
       "longitude": location.coordinate.longitude,
       "altitude": location.altitude,
       "accuracy": location.horizontalAccuracy,
-      "timestamp": formatDate(location.timestamp),
+      "timestamp": ToolDateFormat().string(from: location.timestamp),
       "address": address,
       "message": source.message(for: address),
       "note": source.note ?? ""
@@ -389,13 +389,6 @@ public struct LocationTool: Tool {
     ]
     let index = Int((bearing + 11.25) / 22.5) % 16
     return directions[index]
-  }
-
-  private func formatDate(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .medium
-    return formatter.string(from: date)
   }
 
   @MainActor
