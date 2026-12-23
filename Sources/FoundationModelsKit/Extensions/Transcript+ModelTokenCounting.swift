@@ -62,8 +62,9 @@ public extension Transcript {
     return currentTokens > Int(Double(maxTokens) * threshold)
   }
 
-  /// Keeps the newest transcript entries within a conservative token budget.
+  /// Keeps the newest whole turns within a conservative token budget.
   ///
+  /// A turn starts at a prompt, so a reply or tool result is never kept without its prompt.
   /// The first instructions entry is always preserved, even when it alone
   /// exceeds the requested budget.
   func entriesWithinTokenBudget(
@@ -139,7 +140,7 @@ private extension Transcript {
       }
     }
 
-    return base + Array(conversation.suffix(low))
+    return base + conversation.suffixOfWholeTurns(low)
   }
   #endif
 }
