@@ -112,6 +112,14 @@ public struct ReminderChanges: Codable, Hashable, Sendable {
 public protocol RemindersReading: Sendable {
   func requestRemindersReadAccess() async throws -> Bool
   func reminders(matching filter: ReminderQueryFilter, now: Date) async throws -> [ReminderRecord]
+  /// Finds one reminder, so that a confirmation can show what a mutation will change.
+  func reminder(id: String) async throws -> ReminderRecord?
+}
+
+extension RemindersReading {
+  public func reminder(id: String) async throws -> ReminderRecord? {
+    try await reminders(matching: .all, now: Date()).first { $0.id == id }
+  }
 }
 
 public protocol RemindersMutating: Sendable {
@@ -182,13 +190,17 @@ public actor EventKitRemindersService: RemindersReading, RemindersMutating {
     }
   }
 
+  public func reminder(id: String) -> ReminderRecord? {
+    (eventStore.calendarItem(withIdentifier: id) as? EKReminder).map(Self.record)
+  }
+
   public func createReminder(_ draft: ReminderDraft) throws -> ReminderRecord {
     let reminder = EKReminder(eventStore: eventStore)
     reminder.title = draft.title
     reminder.notes = draft.notes
-    reminder.dueDateComponents = Self.dateComponents(draft.dueDate)
+    reminder.dueDateComponents = draft.dueDate.map(Self.dateComponents)
     reminder.priority = draft.priority.eventKitValue
-    reminder.calendar = list(named: draft.listName) ?? eventStore.defaultCalendarForNewReminders()
+    reminder.calendar = try list(named: draft.listName)
 
     try save(reminder)
 
@@ -257,9 +269,17 @@ public actor EventKitRemindersService: RemindersReading, RemindersMutating {
     return record
   }
 
-  private func list(named name: String?) -> EKCalendar? {
-    guard let name else { return nil }
-    return eventStore.calendars(for: .reminder).first { $0.title == name }
+  private func list(named name: String?) throws -> EKCalendar? {
+    let lists = eventStore.calendars(for: .reminder)
+    let defaultList = eventStore.defaultCalendarForNewReminders()
+    let id = try NamedListMatch.id(
+      named: name,
+      in: lists.map(NamedListMatch.Candidate.init),
+      defaultID: defaultList?.calendarIdentifier,
+      kind: "reminder list"
+    )
+    guard let id else { return defaultList }
+    return lists.first { $0.calendarIdentifier == id }
   }
 
   private func save(_ reminder: EKReminder) throws {
@@ -273,10 +293,10 @@ public actor EventKitRemindersService: RemindersReading, RemindersMutating {
     }
   }
 
-  private static func dateComponents(_ date: Date?) -> DateComponents? {
-    guard let date else { return nil }
-    return Calendar.current.dateComponents(
-      [.year, .month, .day, .hour, .minute],
+  /// EventKit reads due dates as Gregorian, whatever calendar the device uses.
+  static func dateComponents(_ date: Date) -> DateComponents {
+    ToolDateFormat().calendar.dateComponents(
+      [.calendar, .year, .month, .day, .hour, .minute],
       from: date
     )
   }
