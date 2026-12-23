@@ -217,7 +217,7 @@ extension Transcript {
   ///
   /// This method implements a sliding window approach:
   /// 1. Includes the first instructions entry (if present and it fits within the budget)
-  /// 2. Adds the most recent entries that fit within the budget
+  /// 2. Adds the most recent whole turns that fit within the budget
   /// 3. Preserves conversation recency while respecting token limits
   ///
   /// - Parameter budget: The maximum number of tokens allowed
@@ -247,22 +247,30 @@ extension Transcript {
     }
 
     var tokenCount = instructionTokens
-    var recentEntriesToKeep: [Transcript.Entry] = []
+    var keptEntryCount = 0
+    let conversation = filter { !$0.isInstruction }
 
-    // Iterate backwards through non-instructions and collect what fits in the remaining budget.
-    for entry in self.reversed() {
-      if entry.isInstruction { continue }
-
+    // Iterate backwards through non-instructions and count what fits in the remaining budget.
+    for entry in conversation.reversed() {
       let entryTokens = entry.estimatedTokenCount
       guard tokenCount + entryTokens <= contentBudget else { break }
       tokenCount += entryTokens
-      recentEntriesToKeep.append(entry)
+      keptEntryCount += 1
     }
 
     // Preserve instructions even when they alone exceed the requested budget.
-    var result = firstInstruction.map { [$0] } ?? []
-    result.append(contentsOf: recentEntriesToKeep.reversed())
-    return result
+    return (firstInstruction.map { [$0] } ?? []) + conversation.suffixOfWholeTurns(keptEntryCount)
+  }
+}
+
+extension [Transcript.Entry] {
+  /// Returns up to `maxLength` recent entries, dropping a partial turn left at the start by the cut.
+  func suffixOfWholeTurns(_ maxLength: Int) -> [Transcript.Entry] {
+    guard maxLength < count else { return self }
+    return Array(suffix(maxLength).drop { entry in
+      if case .prompt = entry { return false }
+      return true
+    })
   }
 }
 

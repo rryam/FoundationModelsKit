@@ -37,6 +37,18 @@ public enum FoundationModelConversationContextBuilder {
 
         You are continuing a conversation with a user. Here's a summary of your previous conversation:
 
+        \(summaryText(summary))
+        """
+
+        if let continuationNote, !continuationNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            contextInstructions += "\n\n\(continuationNote)"
+        }
+
+        return contextInstructions
+    }
+
+    static func summaryText(_ summary: FoundationModelConversationSummary) -> String {
+        """
         CONVERSATION SUMMARY:
         \(summary.summary)
 
@@ -46,12 +58,6 @@ public enum FoundationModelConversationContextBuilder {
         USER PREFERENCES/REQUESTS:
         \(summary.userPreferences.foundationModelBulletList())
         """
-
-        if let continuationNote, !continuationNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            contextInstructions += "\n\n\(continuationNote)"
-        }
-
-        return contextInstructions
     }
 }
 
