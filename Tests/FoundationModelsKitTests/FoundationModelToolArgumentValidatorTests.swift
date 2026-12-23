@@ -132,6 +132,34 @@ struct ToolArgumentValidatorTests {
         #expect(schema.items?.maximum == 4)
     }
 
+    @Test("A bridged JSON Schema rejects numbers outside its limits")
+    func bridgedSchemaEnforcesLimits() throws {
+        let data = Data("""
+        {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer", "minimum": 1, "maximum": 5 },
+            "scores": { "type": "array", "items": { "type": "number", "maximum": 1 } }
+          },
+          "required": ["count"],
+          "x-order": ["scores", "count"]
+        }
+        """.utf8)
+        let schema = try FoundationModelToolSchema(
+            jsonSchema: JSONDecoder().decode(FoundationModelsJSONSchema.self, from: data)
+        )
+        let validator = FoundationModelToolArgumentValidator()
+
+        let valid = FoundationModelToolValue.object(["count": .number(5), "scores": .array([.number(1)])])
+        let tooHigh = FoundationModelToolValue.object(["count": .number(99), "scores": .array([.number(2)])])
+        let tooLow = FoundationModelToolValue.object(["count": .number(0)])
+
+        #expect(validator.issues(in: valid, against: schema).isEmpty)
+        let tooHighCodes = validator.issues(in: tooHigh, against: schema).map(\.code)
+        #expect(tooHighCodes == [.numberAboveMaximum, .numberAboveMaximum])
+        #expect(validator.issues(in: tooLow, against: schema).map(\.code) == [.numberBelowMinimum])
+    }
+
     private func branch(
         kind: String,
         valueType: FoundationModelToolSchema.ValueType
