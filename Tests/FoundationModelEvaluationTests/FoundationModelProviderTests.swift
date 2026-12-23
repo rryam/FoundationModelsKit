@@ -141,6 +141,20 @@ func cassetteWithoutProviderKeepsFormat() async throws {
     #expect(try await replay.generateText(for: request) == result)
 }
 
+@Test("Joining cassettes keeps the format that provider names need")
+func joinedCassettesUseProviderFormat() {
+    let request = FoundationModelTextGenerationRequest(prompt: "Hello", context: .init(source: .cli))
+    let result = FoundationModelTextGenerationResult(content: "Recorded")
+    let unnamed = FoundationModelTextGenerationRecord(sequence: 0, request: request, outcome: .success(result))
+    let named = FoundationModelTextGenerationRecord(
+        sequence: 1, request: request, outcome: .success(result), providerIdentifier: "echo"
+    )
+
+    let joined = FoundationModelTextGenerationCassette(fingerprint: .current, records: [unnamed] + [named])
+
+    #expect(joined.formatVersion == 3)
+}
+
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 private struct EchoLanguageModel: LanguageModel {
     let apiKey: String

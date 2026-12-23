@@ -102,9 +102,6 @@ public actor FoundationModelRecordingTextGenerator: FoundationModelTextGeneratin
         fingerprint: FoundationModelRuntimeFingerprint = .current
     ) -> FoundationModelTextGenerationCassette {
         FoundationModelTextGenerationCassette(
-            formatVersion: providerIdentifier == nil
-                ? FoundationModelTextGenerationCassette.currentFormatVersion
-                : FoundationModelTextGenerationCassette.providerFormatVersion,
             fingerprint: fingerprint,
             records: recordedResults
         )

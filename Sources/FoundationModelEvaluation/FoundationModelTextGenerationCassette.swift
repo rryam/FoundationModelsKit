@@ -11,8 +11,22 @@ public struct FoundationModelTextGenerationCassette: Codable, Equatable, Sendabl
     public let fingerprint: FoundationModelRuntimeFingerprint
     public let records: [FoundationModelTextGenerationRecord]
 
+    /// Uses the format the records need: 3 when any of them names a provider, otherwise 2.
     public init(
-        formatVersion: Int = currentFormatVersion,
+        fingerprint: FoundationModelRuntimeFingerprint,
+        records: [FoundationModelTextGenerationRecord]
+    ) {
+        self.init(
+            formatVersion: records.contains { $0.providerIdentifier != nil }
+                ? Self.providerFormatVersion
+                : Self.currentFormatVersion,
+            fingerprint: fingerprint,
+            records: records
+        )
+    }
+
+    public init(
+        formatVersion: Int,
         fingerprint: FoundationModelRuntimeFingerprint,
         records: [FoundationModelTextGenerationRecord]
     ) {
