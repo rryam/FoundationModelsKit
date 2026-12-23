@@ -36,6 +36,7 @@ public final class FoundationModelConversationEngine {
     private var sessionResetID = UUID()
     #if DEBUG
     var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
+    var summaryContextSizeOverride: Int?
     var responseOverride: ((String, FoundationModelGenerationOptions?) async throws -> String)?
     #endif
 
@@ -639,11 +640,15 @@ private extension FoundationModelConversationEngine {
         var parts = await summaryParts(of: entries.isEmpty ? [""] : entries.map(conversationText))
         try checkNotReset(since: resetID)
 
+        var remainingSplits = parts.count + 3
         while let part = parts.first {
             do {
                 summary = try await summarize(part, continuing: summary)
                 parts.removeFirst()
-            } catch where FoundationModelErrorProjection.isContextOverflow(error) && part.count > 1_000 {
+            } catch where FoundationModelErrorProjection.isContextOverflow(error)
+                && remainingSplits > 0
+                && part.count > minimumSummaryPartLength {
+                remainingSplits -= 1
                 let middle = part.index(part.startIndex, offsetBy: part.count / 2)
                 parts.replaceSubrange(0...0, with: [String(part[..<middle]), String(part[middle...])])
             }
@@ -662,15 +667,25 @@ private extension FoundationModelConversationEngine {
         )
     }
 
+    var minimumSummaryPartLength: Int { 1_000 }
+
+    /// The model reports a size of 0 when it isn't available on this device.
+    var summaryContextSize: Int {
+        #if DEBUG
+        if let summaryContextSizeOverride { return summaryContextSizeOverride }
+        #endif
+        return model.contextSize
+    }
+
     /// Splits conversation text into parts that usually leave room for the instructions and the summary.
     /// A part that still overflows is halved when it is summarized.
     func summaryParts(of texts: [String]) async -> [String] {
         let texts = texts.filter { !$0.isEmpty }
         let joined = texts.joined(separator: "\n\n")
-        let contextSize = model.contextSize
+        let contextSize = max(summaryContextSize, 4_096)
         let budget = contextSize - min(contextSize / 2, 2_048)
         let tokenCount = await model.tokenUsage(for: Prompt(joined), estimatedFrom: joined).totalTokenCount
-        guard tokenCount > budget, joined.count > 1 else { return [joined] }
+        guard tokenCount > budget, joined.count > minimumSummaryPartLength else { return [joined] }
 
         let halves: ([String], [String])
         if texts.count > 1 {
@@ -688,14 +703,7 @@ private extension FoundationModelConversationEngine {
         continuing earlierSummary: FoundationModelConversationSummary?
     ) async throws -> FoundationModelConversationSummary {
         try Task.checkCancellation()
-        let earlierContext = earlierSummary.map { summary in
-            """
-            The conversation started before the text below. Carry every name, fact and preference from \
-            this summary of its earlier part into the new summary:
-
-            \(FoundationModelConversationContextBuilder.summaryText(summary))
-            """
-        }
+        let earlierContext = earlierSummary.map(FoundationModelConversationContextBuilder.summaryText)
         let summaryPrompt = [configuration.summaryPromptPreamble, earlierContext, conversationText]
             .compactMap { $0 }
             .joined(separator: "\n\n")

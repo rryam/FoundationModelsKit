@@ -146,6 +146,46 @@ struct FoundationModelConversationEngineTests {
     #expect(engine.currentSessionInstructions.contains("part \(summaryPrompts.count)"))
   }
 
+  @Test("A model that reports no context size does not split text into tiny parts")
+  func recoveryWithoutContextSizeKeepsUsefulParts() async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(200)))
+    engine.summaryContextSizeOverride = 0
+    var requestCount = 0
+    engine.conversationSummaryOverride = { _ in
+      requestCount += 1
+      return FoundationModelConversationSummary(summary: "part", keyTopics: [], userPreferences: [])
+    }
+    var responseCount = 0
+    engine.responseOverride = { _, _ in
+      responseCount += 1
+      if responseCount == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "ok"
+    }
+
+    #expect(try await engine.sendMessage("Continue") == "ok")
+    #expect((2...8).contains(requestCount))
+  }
+
+  @Test("Recovery gives up after a few summary requests that overflow")
+  func recoveryLimitsSummaryAttempts() async {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(200)))
+    var requestCount = 0
+    engine.conversationSummaryOverride = { _ in
+      requestCount += 1
+      throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+    }
+    engine.responseOverride = { _, _ in
+      throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+    }
+
+    await #expect(throws: (any Error).self) { try await engine.sendMessage("Continue") }
+    #expect(requestCount <= 8)
+  }
+
   @Test("A summary request that overflows is split and tried again")
   func recoverySplitsOverflowingSummary() async throws {
     let engine = makeEngine()
