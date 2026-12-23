@@ -47,14 +47,28 @@ private let safetyBufferMultiplier = 0.25
 /// System overhead in tokens for context window calculations
 private let systemOverheadTokens = 100
 
-/// Tool call overhead in tokens
-private let toolCallOverheadTokens = 5
+// Fixed costs, measured as differences in `SystemLanguageModel.tokenCount(for:)` within one transcript.
+
+/// Added once by an instructions entry
+private let instructionsOverheadTokens = 47
+
+/// Added by every prompt, response and tool calls entry
+private let entryOverheadTokens = 5
+
+/// Added by every call in a tool calls entry
+private let toolCallOverheadTokens = 8
 
 /// Tool definition framing overhead in tokens
 private let toolDefinitionOverheadTokens = 8
 
 /// Tool output overhead in tokens
-private let toolOutputOverheadTokens = 3
+private let toolOutputOverheadTokens = 14
+
+/// Reasoning overhead in tokens
+private let reasoningOverheadTokens = 3
+
+/// Apple counts a schema at about three quarters of the estimate for its JSON.
+private let schemaTokenRatio = 0.75
 
 // MARK: - Token Counting Extensions
 
@@ -73,6 +87,35 @@ private extension Transcript.Entry {
     guard case .instructions = self else { return false }
     return true
   }
+
+  /// Estimates the schemas of tool definitions and the response format.
+  ///
+  /// The schemas are only readable from OS 27, so this takes them from the encoded entry.
+  var estimatedSchemaTokenCount: Int {
+    guard let data = try? JSONEncoder().encode(Transcript(entries: [self])),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let transcript = root["transcript"] as? [String: Any],
+          let entry = (transcript["entries"] as? [[String: Any]])?.first else {
+      return 0
+    }
+
+    let tools = entry["tools"] as? [[String: Any]] ?? []
+    var schemas = tools.compactMap { ($0["function"] as? [String: Any])?["parameters"] }
+    if let format = entry["responseFormat"] as? [String: Any],
+       let schema = (format["jsonSchema"] as? [String: Any])?["schema"] {
+      schemas.append(schema)
+    }
+
+    return schemas.reduce(0) { total, schema in
+      guard JSONSerialization.isValidJSONObject(schema),
+            let data = try? JSONSerialization.data(withJSONObject: schema, options: .withoutEscapingSlashes),
+            let json = String(data: data, encoding: .utf8) else {
+        return total
+      }
+      let tokens = estimatedTokenSum(for: json) * schemaTokenRatio
+      return total + Int(tokens.rounded(.up))
+    }
+  }
 }
 
 extension Transcript.Entry {
@@ -80,38 +123,52 @@ extension Transcript.Entry {
   ///
   /// This property calculates tokens based on the entry type:
   /// - Instructions, prompts, and responses: Sum of all segment tokens
-  /// - Tool calls: Tool name + arguments + overhead (5 tokens)
-  /// - Tool output: Sum of segments + overhead (3 tokens)
+  /// - Tool definitions and response formats: Name, description, and schema
+  /// - Tool calls: Tool name + arguments
+  /// - Tool output: Tool name + sum of segments
+  ///
+  /// Each entry, tool, and call also adds the fixed cost that Apple's tokenizer gives it.
   ///
   /// Uses the package's empirically calibrated estimate.
   public var estimatedTokenCount: Int {
     switch self {
-    case .instructions(let instructions):
+    case .instructions(var instructions):
       let definitionTokens = instructions.toolDefinitions.reduce(0) { total, definition in
         total + estimateTokensConservative(from: definition.name) +
         estimateTokensConservative(from: definition.description) +
         toolDefinitionOverheadTokens
       }
-      return instructions.segments.totalEstimatedTokenCount + definitionTokens
+      let segmentTokens = instructions.segments.totalEstimatedTokenCount
+      instructions.segments = []
+      let schemaTokens = instructions.toolDefinitions.isEmpty
+        ? 0
+        : Transcript.Entry.instructions(instructions).estimatedSchemaTokenCount
+      return segmentTokens + definitionTokens + schemaTokens + instructionsOverheadTokens
 
-    case .prompt(let prompt):
-      return prompt.segments.totalEstimatedTokenCount
+    case .prompt(var prompt):
+      let segmentTokens = prompt.segments.totalEstimatedTokenCount
+      prompt.segments = []
+      let schemaTokens = prompt.responseFormat == nil
+        ? 0
+        : Transcript.Entry.prompt(prompt).estimatedSchemaTokenCount
+      return segmentTokens + schemaTokens + entryOverheadTokens
 
     case .response(let response):
-      return response.segments.totalEstimatedTokenCount
+      return response.segments.totalEstimatedTokenCount + entryOverheadTokens
 
     case .toolCalls(let toolCalls):
-      return toolCalls.reduce(0) { total, call in
+      return toolCalls.reduce(entryOverheadTokens) { total, call in
         total + estimateTokens(from: call.toolName) +
         estimateTokens(from: call.arguments) + toolCallOverheadTokens
       }
 
     case .toolOutput(let output):
-      return output.segments.totalEstimatedTokenCount + toolOutputOverheadTokens
+      return estimateTokens(from: output.toolName) + output.segments.totalEstimatedTokenCount +
+        toolOutputOverheadTokens
 
     #if compiler(>=6.4)
     case .reasoning(let reasoning):
-      return reasoning.segments.totalEstimatedTokenCount + toolOutputOverheadTokens
+      return reasoning.segments.totalEstimatedTokenCount + reasoningOverheadTokens
     #endif
 
     #if canImport(FoundationModels, _version: 2.1.14)

@@ -136,6 +136,21 @@ struct TokenCountingTests {
     )
   }
 
+  /// Counts from `SystemLanguageModel.tokenCount(for:)` on macOS 27.3.
+  @Test("Estimates include Apple's fixed costs", arguments: [
+    (MeasuredTranscript.twoTools, 357),
+    (.shortTurns, 1_356),
+    (.toolTurns, 6_126),
+    (.structuredTurns, 6_566)
+  ])
+  func estimatesIncludeFixedCosts(sample: MeasuredTranscript, appleCount: Int) throws {
+    let transcript = try sample.transcript()
+    let ratio = Double(transcript.estimatedTokenCount) / Double(appleCount)
+
+    #expect(ratio > 0.9 && ratio < 1.3)
+    #expect(transcript.safeEstimatedTokenCount >= appleCount)
+  }
+
   #if canImport(FoundationModels, _version: 2.1.14)
   @Test("Data entries add no tokens")
   @available(iOS 27.2, macOS 27.2, visionOS 27.2, watchOS 27.2, *)
@@ -621,5 +636,108 @@ private extension Transcript.ToolOutput {
       toolName: "testTool",
       segments: [.text(Transcript.TextSegment(content: text))]
     )
+  }
+}
+
+enum MeasuredTranscript {
+  case twoTools, shortTurns, toolTurns, structuredTurns
+
+  @Generable
+  struct Forecast {
+    @Guide(description: "City name, for example Lisbon") var city: String
+    @Guide(description: "Number of days, 1 to 14", .range(1...14)) var days: Int
+    @Guide(.anyOf(["celsius", "fahrenheit"])) var unit: String
+    var includeWind: Bool?
+  }
+
+  @Generable
+  struct Line {
+    var sku: String
+    var quantity: Int
+    var note: String?
+  }
+
+  @Generable
+  struct Order {
+    @Guide(description: "Customer's full name") var customer: String
+    var lines: [Line]
+    @Guide(.anyOf(["draft", "open", "closed"])) var status: String
+  }
+
+  func transcript() throws -> Transcript {
+    switch self {
+    case .twoTools:
+      return Transcript(entries: [instructions(withTools: true)])
+    case .shortTurns:
+      let turn: [Transcript.Entry] = [prompt("Yes"), response(text("Okay."))]
+      return Transcript(entries: [instructions(withTools: false)] + repeated(turn, 100))
+    case .toolTurns:
+      let turns = try (0..<60).flatMap(toolTurn)
+      return Transcript(entries: [instructions(withTools: true)] + turns)
+    case .structuredTurns:
+      let turn = try structuredTurn()
+      return Transcript(entries: [instructions(withTools: false)] + repeated(turn, 30))
+    }
+  }
+
+  private func instructions(withTools: Bool) -> Transcript.Entry {
+    let tools: [Transcript.ToolDefinition] = [
+      .init(
+        name: "getForecast",
+        description: "Returns the weather forecast for a city.",
+        parameters: Forecast.generationSchema
+      ),
+      .init(
+        name: "createOrder",
+        description: "Creates an order for a customer and returns its number.",
+        parameters: Order.generationSchema
+      )
+    ]
+    return .instructions(.init(
+      segments: [text("You are a helpful shop assistant. Answer briefly.")],
+      toolDefinitions: withTools ? tools : []
+    ))
+  }
+
+  private func toolTurn(_ index: Int) throws -> [Transcript.Entry] {
+    let arguments = "{\"city\":\"Lisbon\",\"days\":\(index % 14 + 1),\"unit\":\"celsius\"}"
+    let call = Transcript.ToolCall(
+      id: "call-\(index)",
+      toolName: "getForecast",
+      arguments: try GeneratedContent(json: arguments)
+    )
+    let output = "{\"high\":24.5,\"low\":16.0,\"rain\":0.1,\"day\":\(index)}"
+    return [
+      prompt("Weather in Lisbon?"),
+      .toolCalls(.init([call])),
+      .toolOutput(.init(id: call.id, toolName: call.toolName, segments: [text(output)])),
+      response(text("It will be 24 degrees and mostly dry."))
+    ]
+  }
+
+  private func structuredTurn() throws -> [Transcript.Entry] {
+    let lines = "[{\"sku\":\"AX-44\",\"quantity\":3},{\"sku\":\"QZ-07\",\"quantity\":1}]"
+    let json = "{\"customer\":\"Ada Weber\",\"status\":\"open\",\"lines\":\(lines)}"
+    let content = try GeneratedContent(json: json)
+    return [
+      .prompt(.init(segments: [text("Create the order")], responseFormat: .init(type: Order.self))),
+      response(.structure(.init(source: "Order", content: content)))
+    ]
+  }
+
+  private func text(_ content: String) -> Transcript.Segment {
+    .text(.init(content: content))
+  }
+
+  private func prompt(_ content: String) -> Transcript.Entry {
+    .prompt(.init(segments: [text(content)]))
+  }
+
+  private func response(_ segment: Transcript.Segment) -> Transcript.Entry {
+    .response(.init(assetIDs: [], segments: [segment]))
+  }
+
+  private func repeated(_ turn: [Transcript.Entry], _ count: Int) -> [Transcript.Entry] {
+    Array(repeating: turn, count: count).flatMap { $0 }
   }
 }
