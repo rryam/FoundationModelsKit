@@ -22,6 +22,11 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
   public let minimumItems: Int?
   public let maximumItems: Int?
   public let enumValues: [String]?
+  /// The order in which object properties are generated, read from Apple's `x-order` keyword.
+  /// Properties are ordered by name when this is `nil`.
+  public let propertyOrder: [String]?
+  public let minimum: Double?
+  public let maximum: Double?
 
   public init(
     title: String? = nil,
@@ -33,7 +38,10 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
     items: FoundationModelsJSONSchema? = nil,
     minimumItems: Int? = nil,
     maximumItems: Int? = nil,
-    enumValues: [String]? = nil
+    enumValues: [String]? = nil,
+    propertyOrder: [String]? = nil,
+    minimum: Double? = nil,
+    maximum: Double? = nil
   ) {
     self.title = title
     self.description = description
@@ -45,6 +53,9 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
     self.minimumItems = minimumItems
     self.maximumItems = maximumItems
     self.enumValues = enumValues
+    self.propertyOrder = propertyOrder
+    self.minimum = minimum
+    self.maximum = maximum
   }
 
   public init(from decoder: Decoder) throws {
@@ -78,6 +89,9 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
     minimumItems = try Self.decode(Int.self, forKey: .minimumItems, from: container, at: schemaPath)
     maximumItems = try Self.decode(Int.self, forKey: .maximumItems, from: container, at: schemaPath)
     enumValues = try Self.decode([String].self, forKey: .enumValues, from: container, at: schemaPath)
+    propertyOrder = try Self.decode([String].self, forKey: .propertyOrder, from: container, at: schemaPath)
+    minimum = try Self.decode(Double.self, forKey: .minimum, from: container, at: schemaPath)
+    maximum = try Self.decode(Double.self, forKey: .maximum, from: container, at: schemaPath)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -92,6 +106,9 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
     try container.encodeIfPresent(minimumItems, forKey: .minimumItems)
     try container.encodeIfPresent(maximumItems, forKey: .maximumItems)
     try container.encodeIfPresent(enumValues, forKey: .enumValues)
+    try container.encodeIfPresent(propertyOrder, forKey: .propertyOrder)
+    try container.encodeIfPresent(minimum, forKey: .minimum)
+    try container.encodeIfPresent(maximum, forKey: .maximum)
   }
 
   public static func == (lhs: FoundationModelsJSONSchema, rhs: FoundationModelsJSONSchema) -> Bool {
@@ -105,6 +122,9 @@ public final class FoundationModelsJSONSchema: Codable, Equatable, Sendable {
       && lhs.minimumItems == rhs.minimumItems
       && lhs.maximumItems == rhs.maximumItems
       && lhs.enumValues == rhs.enumValues
+      && lhs.propertyOrder == rhs.propertyOrder
+      && lhs.minimum == rhs.minimum
+      && lhs.maximum == rhs.maximum
   }
 }
 
@@ -120,6 +140,9 @@ extension FoundationModelsJSONSchema {
     case minimumItems = "minItems"
     case maximumItems = "maxItems"
     case enumValues = "enum"
+    case propertyOrder = "x-order"
+    case minimum
+    case maximum
   }
 
   private struct AnyCodingKey: CodingKey {
