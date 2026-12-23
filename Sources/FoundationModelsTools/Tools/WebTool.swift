@@ -146,14 +146,7 @@ public struct WebTool: Tool {
         category: category
       )
 
-      return SearchData(
-        query: query,
-        abstract: extractMainContent(from: exaResponse),
-        abstractSource: extractSource(from: exaResponse),
-        abstractURL: extractURL(from: exaResponse),
-        relatedTopics: extractRelatedTopics(from: exaResponse),
-        summary: createSearchSummary(from: exaResponse, query: query)
-      )
+      return makeSearchData(from: exaResponse, query: query)
     } catch let exaError as ExaWebServiceError {
       throw WebError.exaServiceError(exaError)
     } catch {
@@ -161,16 +154,33 @@ public struct WebTool: Tool {
     }
   }
 
+  func makeSearchData(from response: ExaSearchResponse, query: String) -> SearchData {
+    SearchData(
+      query: query,
+      abstract: extractMainContent(from: response),
+      abstractSource: extractSource(from: response),
+      abstractURL: extractURL(from: response),
+      relatedTopics: extractRelatedTopics(from: response),
+      summary: createSearchSummary(from: response, query: query)
+    )
+  }
+
+  /// Page text can be longer than the model's whole context.
+  static let abstractLimit = 1_000
+  static let excerptLimit = 300
+
+  static func excerpt(_ text: String, limit: Int = excerptLimit) -> String {
+    text.count > limit ? "\(text.prefix(limit))..." : text
+  }
+
   // Helper methods for extracting data from Exa Search response
   private func extractMainContent(from response: ExaSearchResponse) -> String {
-    if let firstResult = response.results.first {
-      return firstResult.summary ?? firstResult.text ?? ""
-    }
-    return ""
+    guard let firstResult = response.results.first else { return "" }
+    return Self.excerpt(firstResult.summary ?? firstResult.text ?? "", limit: Self.abstractLimit)
   }
 
   private func extractSource(from response: ExaSearchResponse) -> String {
-    return response.results.first?.author ?? response.results.first?.title ?? ""
+    return Self.excerpt(response.results.first?.author ?? response.results.first?.title ?? "")
   }
 
   private func extractURL(from response: ExaSearchResponse) -> String {
@@ -190,10 +200,9 @@ public struct WebTool: Tool {
 
       for result in response.results.prefix(3) {
         if let resultSummary = result.summary, !resultSummary.isEmpty {
-          combinedText += "\(resultSummary)\n\n"
+          combinedText += "\(Self.excerpt(resultSummary))\n\n"
         } else if let text = result.text, !text.isEmpty {
-          let truncatedText = String(text.prefix(300))
-          combinedText += "\(truncatedText)...\n\n"
+          combinedText += "\(Self.excerpt(text))\n\n"
         }
       }
 
@@ -205,21 +214,22 @@ public struct WebTool: Tool {
     return summary
   }
 
-  private func createSuccessOutput(from searchData: SearchData) -> GeneratedContent {
+  func createSuccessOutput(from searchData: SearchData) -> GeneratedContent {
     return GeneratedContent(properties: [
       "query": searchData.query,
       "abstract": searchData.abstract,
       "abstractSource": searchData.abstractSource,
+      "abstractURL": searchData.abstractURL,
       "relatedTopicsCount": searchData.relatedTopics.count,
       "summary": searchData.summary,
       "status": "success"
     ])
   }
 
-  private func createErrorOutput(for query: String, error: Error) -> GeneratedContent {
+  func createErrorOutput(for query: String, error: Error) -> GeneratedContent {
     return GeneratedContent(properties: [
       "query": query,
-      "error": "Unable to perform web search: \(error.localizedDescription)",
+      "error": "Unable to perform web search: \(Self.excerpt(error.localizedDescription))",
       "abstract": "",
       "abstractSource": "",
       "relatedTopicsCount": 0,

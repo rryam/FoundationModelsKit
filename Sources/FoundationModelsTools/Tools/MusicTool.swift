@@ -16,8 +16,8 @@ import MusicKit
 /// for Apple Music content.
 ///
 /// The following actions are supported:
-/// - `search`: Search the Apple Music catalog
-/// - `play`: Play a song by ID or search query
+/// - `search`: Search the Apple Music catalog for songs, albums, artists, or playlists
+/// - `play`: Play a song, album, artist's top songs, or playlist by ID or search query
 /// - `pause`: Pause current playback
 /// - `stop`: Stop current playback
 /// - `skip`/`next`: Skip to the next track
@@ -36,7 +36,7 @@ public struct MusicTool: Tool {
   /// The name of the tool, used for identification.
   public let name = "controlMusic"
   /// A brief description of the tool's functionality.
-  public let description = "Control Apple Music playback and search for songs, albums, and artists"
+  public let description = "Control Apple Music playback and search for songs, albums, artists, and playlists"
 
   /// Arguments for music operations.
   @Generable
@@ -48,21 +48,23 @@ public struct MusicTool: Tool {
     )
     public var action: String
 
-    /// Search query for finding music (for search action)
-    @Guide(description: "Search query for finding music (for search action)")
+    /// Search query for finding music (for search and play actions)
+    @Guide(description: "Search query for finding music (for search and play actions)")
     public var query: String?
 
-    /// Type of search: "songs", "albums", "artists", "playlists" (default: "songs")
+    /// Type of item to search for or play: "songs", "albums", "artists", "playlists" (default: "songs")
     @Guide(
-      description: "Type of search: 'songs', 'albums', 'artists', 'playlists' (default: 'songs')")
+      description:
+        "Type of item to search for or play: 'songs', 'albums', 'artists', 'playlists' (default: 'songs')"
+    )
     public var searchType: String?
 
     /// Limit for search results (default: 10, max: 25)
     @Guide(description: "Limit for search results (default: 10, max: 25)")
     public var limit: Int?
 
-    /// Specific song/album/artist ID to play
-    @Guide(description: "Specific song/album/artist ID to play")
+    /// Specific song/album/artist/playlist ID to play
+    @Guide(description: "Specific song/album/artist/playlist ID to play")
     public var mediaId: String?
 
     public init(
@@ -102,7 +104,8 @@ public struct MusicTool: Tool {
       return await searchMusic(
         query: arguments.query, type: arguments.searchType, limit: arguments.limit)
     case "play":
-      return await playMusic(itemId: arguments.mediaId, query: arguments.query)
+      return await playMusic(
+        itemId: arguments.mediaId, query: arguments.query, type: arguments.searchType)
     case "pause", "stop":
       return pauseMusic()
     case "skip", "next":
@@ -117,112 +120,94 @@ public struct MusicTool: Tool {
   }
 
   private func searchMusic(query: String?, type: String?, limit: Int?) async -> GeneratedContent {
-    guard let query = query, !query.isEmpty else {
+    guard let query = query?.trimmedOrNil else {
       return createErrorOutput(error: MusicError.missingQuery)
     }
 
-    let searchLimit = limit ?? 10
-    var request = MusicCatalogSearchRequest(
-      term: query, types: [Song.self, Artist.self, Album.self])
-    request.limit = searchLimit
-
     do {
-      let response = try await request.response()
-      var resultDescription = ""
-
-      // Process songs
-      if !response.songs.isEmpty {
-        resultDescription += "🎵 Songs:\n"
-        for (index, song) in response.songs.prefix(5).enumerated() {
-          resultDescription += "\(index + 1). \"\(song.title)\" by \(song.artistName)\n"
-          if let album = song.albumTitle {
-            resultDescription += "   Album: \(album)\n"
-          }
-          resultDescription += "   ID: \(song.id)\n\n"
-        }
-      }
-
-      // Process artists
-      if !response.artists.isEmpty {
-        resultDescription += "👤 Artists:\n"
-        for (index, artist) in response.artists.prefix(3).enumerated() {
-          resultDescription += "\(index + 1). \(artist.name)\n"
-          resultDescription += "   ID: \(artist.id)\n\n"
-        }
-      }
-
-      // Process albums
-      if !response.albums.isEmpty {
-        resultDescription += "💿 Albums:\n"
-        for (index, album) in response.albums.prefix(3).enumerated() {
-          resultDescription += "\(index + 1). \"\(album.title)\" by \(album.artistName)\n"
-          if let releaseDate = album.releaseDate {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .medium
-            resultDescription += "   Released: \(formatter.string(from: releaseDate))\n"
-          }
-          resultDescription += "   ID: \(album.id)\n\n"
-        }
-      }
-
-      if resultDescription.isEmpty {
-        resultDescription = "No results found for '\(query)'"
-      }
+      let kind = try MusicItemKind.searchKind(from: type)
+      let items = try await catalogItems(
+        matching: query, kind: kind, limit: MusicItemKind.searchLimit(from: limit))
+      let results = items.enumerated().map { index, item in
+        "\(index + 1). \(item.summary)\n   ID: \(item.id)"
+      }.joined(separator: "\n\n")
 
       return GeneratedContent(properties: [
         "status": "success",
         "query": query,
-        "resultCount": response.songs.count + response.artists.count + response.albums.count,
-        "results": resultDescription.trimmingCharacters(in: .whitespacesAndNewlines),
-        "message": "Found music matching '\(query)'"
+        "searchType": kind.rawValue,
+        "resultCount": items.count,
+        "results": items.isEmpty ? "No \(kind.rawValue) found for '\(query)'" : results,
+        "message": "Found \(items.count) \(kind.rawValue) matching '\(query)'"
       ])
     } catch {
       return createErrorOutput(error: error)
     }
   }
 
-  private func playMusic(itemId: String?, query: String?) async -> GeneratedContent {
+  private func catalogItems(
+    matching query: String, kind: MusicItemKind, limit: Int
+  ) async throws -> [MusicCatalogItem] {
+    let types: [any MusicCatalogSearchable.Type] = switch kind {
+    case .songs: [Song.self]
+    case .albums: [Album.self]
+    case .artists: [Artist.self]
+    case .playlists: [Playlist.self]
+    }
+    var request = MusicCatalogSearchRequest(term: query, types: types)
+    request.limit = limit
+    let response = try await request.response()
+
+    return switch kind {
+    case .songs: response.songs.map(MusicCatalogItem.song)
+    case .albums: response.albums.map(MusicCatalogItem.album)
+    case .artists: response.artists.map(MusicCatalogItem.artist)
+    case .playlists: response.playlists.map(MusicCatalogItem.playlist)
+    }
+  }
+
+  private func catalogItem(id: String, preferred: MusicItemKind?) async throws -> MusicCatalogItem {
+    let itemID = MusicItemID(id)
+    var firstError: (any Error)?
+
+    for kind in MusicItemKind.lookupOrder(for: id, preferred: preferred) {
+      do {
+        let item: MusicCatalogItem? = switch kind {
+        case .songs:
+          try await MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: itemID)
+            .response().items.first.map(MusicCatalogItem.song)
+        case .albums:
+          try await MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: itemID)
+            .response().items.first.map(MusicCatalogItem.album)
+        case .artists:
+          try await MusicCatalogResourceRequest<Artist>(matching: \.id, equalTo: itemID)
+            .response().items.first.map(MusicCatalogItem.artist)
+        case .playlists:
+          try await MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: itemID)
+            .response().items.first.map(MusicCatalogItem.playlist)
+        }
+        if let item { return item }
+      } catch {
+        try Task.checkCancellation()
+        firstError = firstError ?? error
+      }
+    }
+    throw firstError ?? MusicError.itemNotFound
+  }
+
+  private func playMusic(itemId: String?, query: String?, type: String?) async -> GeneratedContent {
     do {
       let player = ApplicationMusicPlayer.shared
+      let item: MusicCatalogItem
 
-      if let itemId = itemId {
-        // Play specific item by ID
-        let request = MusicCatalogResourceRequest<Song>(
-          matching: \.id, equalTo: MusicItemID(itemId))
-        let response = try await request.response()
-
-        if let song = response.items.first {
-          player.queue = [song]
-          try await player.play()
-
-          return GeneratedContent(properties: [
-            "status": "success",
-            "action": "play",
-            "nowPlaying": "\(song.title) by \(song.artistName)",
-            "message": "Now playing: \(song.title)"
-          ])
-        } else {
-          return createErrorOutput(error: MusicError.itemNotFound)
-        }
-      } else if let query = query {
-        // Search and play first result
-        var request = MusicCatalogSearchRequest(term: query, types: [Song.self])
-        request.limit = 1
-        let response = try await request.response()
-
-        if let song = response.songs.first {
-          player.queue = [song]
-          try await player.play()
-
-          return GeneratedContent(properties: [
-            "status": "success",
-            "action": "play",
-            "nowPlaying": "\(song.title) by \(song.artistName)",
-            "message": "Now playing: \(song.title)"
-          ])
-        } else {
+      if let id = itemId?.trimmedOrNil {
+        item = try await catalogItem(id: id, preferred: try? MusicItemKind.searchKind(from: type))
+      } else if let query = query?.trimmedOrNil {
+        let kind = try MusicItemKind.searchKind(from: type)
+        guard let match = try await catalogItems(matching: query, kind: kind, limit: 1).first else {
           return createErrorOutput(error: MusicError.noResults)
         }
+        item = match
       } else {
         // Resume playback
         try await player.play()
@@ -232,8 +217,31 @@ public struct MusicTool: Tool {
           "message": "Playback resumed"
         ])
       }
+
+      player.queue = try await queue(for: item)
+      try await player.play()
+
+      return GeneratedContent(properties: [
+        "status": "success",
+        "action": "play",
+        "nowPlaying": item.name,
+        "message": "Now playing: \(item.name)"
+      ])
     } catch {
       return createErrorOutput(error: error)
+    }
+  }
+
+  private func queue(for item: MusicCatalogItem) async throws -> ApplicationMusicPlayer.Queue {
+    switch item {
+    case .song(let song): return [song]
+    case .album(let album): return [album]
+    case .playlist(let playlist): return [playlist]
+    case .artist(let artist):
+      guard let songs = try await artist.with([.topSongs]).topSongs, !songs.isEmpty else {
+        throw MusicError.noResults
+      }
+      return ApplicationMusicPlayer.Queue(for: songs)
     }
   }
 
@@ -341,8 +349,47 @@ public struct MusicTool: Tool {
   }
 }
 
+private enum MusicCatalogItem {
+  case song(Song)
+  case album(Album)
+  case artist(Artist)
+  case playlist(Playlist)
+
+  var id: MusicItemID {
+    switch self {
+    case .song(let song): song.id
+    case .album(let album): album.id
+    case .artist(let artist): artist.id
+    case .playlist(let playlist): playlist.id
+    }
+  }
+
+  var name: String {
+    switch self {
+    case .song(let song): "\(song.title) by \(song.artistName)"
+    case .album(let album): "\(album.title) by \(album.artistName)"
+    case .artist(let artist): artist.name
+    case .playlist(let playlist): playlist.name
+    }
+  }
+
+  var summary: String {
+    switch self {
+    case .song(let song):
+      name + (song.albumTitle.map { "\n   Album: \($0)" } ?? "")
+    case .album(let album):
+      name + (album.releaseDate.map { "\n   Released: \(ToolDateFormat().dayString(from: $0))" } ?? "")
+    case .artist:
+      name
+    case .playlist(let playlist):
+      name + (playlist.curatorName.map { "\n   Curator: \($0)" } ?? "")
+    }
+  }
+}
+
 enum MusicError: Error, LocalizedError {
   case invalidAction
+  case invalidSearchType
   case authorizationDenied
   case missingQuery
   case itemNotFound
@@ -353,6 +400,8 @@ enum MusicError: Error, LocalizedError {
     case .invalidAction:
       return
         "Invalid action. Use 'search', 'play', 'pause', 'stop', 'skip', 'next', 'previous', or 'nowPlaying'."
+    case .invalidSearchType:
+      return "Invalid search type. Use 'songs', 'albums', 'artists', or 'playlists'."
     case .authorizationDenied:
       return "Apple Music access denied. Please grant permission in Settings."
     case .missingQuery:
