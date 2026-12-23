@@ -5,6 +5,7 @@ import FoundationModels
 struct FoundationModelSessionSource: Sendable {
     let identifier: String
     let supportsImages: Bool
+    let supportsGuidedGeneration: Bool
     let makeSession: @Sendable (Instructions?) -> LanguageModelSession
 }
 

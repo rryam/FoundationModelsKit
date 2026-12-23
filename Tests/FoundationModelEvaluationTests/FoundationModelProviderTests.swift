@@ -59,6 +59,63 @@ struct FoundationModelProviderTests {
         }
     }
 
+    @Test("Structured generators decode the provider's answer")
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+    func generatesStructuredOutput() async throws {
+        let model = EchoLanguageModel(apiKey: secret, capabilities: LanguageModelCapabilities([.guidedGeneration]))
+        let provider = FoundationModelProvider(model, identifier: "echo")
+        let prompt = #"{"title":"Harbour"}"#
+
+        let typed = try await FoundationModelsStructuredGenerator(provider: provider).generate(
+            Book.self, for: .init(prompt: prompt, includeSchemaInPrompt: false, context: .init(source: .cli))
+        )
+        let dynamic = try await FoundationModelsDynamicSchemaGenerator(provider: provider).generate(
+            for: .init(
+                prompt: prompt,
+                schema: Book.generationSchema,
+                includeSchemaInPrompt: false,
+                context: .init(source: .cli)
+            )
+        )
+
+        #expect(typed.output.title == "Harbour")
+        #expect(typed.metadata.modelIdentifier == "echo")
+        #expect(try dynamic.output.value(String.self, forProperty: "title") == "Harbour")
+        #expect(dynamic.metadata.tokenCount == 7)
+    }
+
+    @Test("Structured generators reject system model settings and unsupported models")
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+    func rejectsStructuredRequests() async {
+        let context = FoundationModelInvocationContext(source: .cli)
+        let plain = FoundationModelProvider(EchoLanguageModel(apiKey: secret), identifier: "plain")
+        let guided = FoundationModelProvider(
+            EchoLanguageModel(apiKey: secret, capabilities: LanguageModelCapabilities([.guidedGeneration])),
+            identifier: "guided"
+        )
+        let unsupported = FoundationModelsKitError.unavailableCapability("plain does not support guided generation")
+
+        await #expect(throws: unsupported) {
+            try await FoundationModelsStructuredGenerator(provider: plain)
+                .generate(Book.self, for: .init(prompt: "Hello", context: context))
+        }
+        await #expect(throws: unsupported) {
+            try await FoundationModelsDynamicSchemaGenerator(provider: plain)
+                .generate(for: .init(prompt: "Hello", schema: Book.generationSchema, context: context))
+        }
+        await #expect(throws: FoundationModelsKitError.self) {
+            try await FoundationModelsStructuredGenerator(provider: guided)
+                .generate(Book.self, for: .init(prompt: "{}", guardrails: .default, context: context))
+        }
+        await #expect(throws: FoundationModelsKitError.self) {
+            try await FoundationModelsDynamicSchemaGenerator(provider: guided).generate(
+                for: .init(
+                    prompt: "{}", schema: Book.generationSchema, modelUseCase: .contentTagging, context: context
+                )
+            )
+        }
+    }
+
     @Test("Images are rejected when the model does not support them")
     @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
     func rejectsUnsupportedImages() async {
@@ -156,12 +213,17 @@ func joinedCassettesUseProviderFormat() {
     #expect(joined.formatVersion == 3)
 }
 
+@Generable
+private struct Book {
+    var title: String
+}
+
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 private struct EchoLanguageModel: LanguageModel {
     let apiKey: String
     var fails = false
+    var capabilities = LanguageModelCapabilities([])
 
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([]) }
     var executorConfiguration: Executor.Configuration { .init(apiKey: apiKey, fails: fails) }
 
     struct Executor: LanguageModelExecutor {
