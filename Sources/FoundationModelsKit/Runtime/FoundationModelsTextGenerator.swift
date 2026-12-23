@@ -3,6 +3,10 @@ import FoundationModels
 
 public struct FoundationModelsTextGenerator: FoundationModelTextGenerating {
     public let imageAttachmentPolicy: FoundationModelImageAttachmentPolicy
+    private let source: FoundationModelSessionSource?
+
+    /// The provider's identifier, or nil when this generator uses Apple's system model.
+    public var providerIdentifier: String? { source?.identifier }
 
     public init() {
         self.init(imageAttachmentPolicy: .default)
@@ -10,7 +14,23 @@ public struct FoundationModelsTextGenerator: FoundationModelTextGenerating {
 
     public init(imageAttachmentPolicy: FoundationModelImageAttachmentPolicy) {
         self.imageAttachmentPolicy = imageAttachmentPolicy
+        source = nil
     }
+
+    #if compiler(>=6.4)
+    /// Generates with the provider's model instead of Apple's system model.
+    ///
+    /// Requests that set `modelUseCase`, `guardrails` or `adapterURL` throw, because those settings
+    /// belong to the system model.
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+    public init(
+        provider: FoundationModelProvider,
+        imageAttachmentPolicy: FoundationModelImageAttachmentPolicy = .default
+    ) {
+        self.imageAttachmentPolicy = imageAttachmentPolicy
+        source = provider.source
+    }
+    #endif
 
     public func generateText(
         for request: FoundationModelTextGenerationRequest
@@ -20,26 +40,23 @@ public struct FoundationModelsTextGenerator: FoundationModelTextGenerating {
             throw FoundationModelsKitError.invalidRequest("Missing prompt")
         }
 
+        if let source, !request.imageAttachments.isEmpty, !source.supportsImages {
+            throw FoundationModelsKitError.unavailableCapability(
+                "\(source.identifier) does not support images"
+            )
+        }
         let responsePrompt = try makePrompt(
             text: prompt,
             attachments: request.imageAttachments
         )
-        let model = try FoundationModelsModelFactory.makeModel(
-            useCase: request.modelUseCase,
-            guardrails: request.guardrails ?? .default,
+        let generation = try FoundationModelGenerationSession(
+            source: source,
+            systemPrompt: request.systemPrompt,
+            modelUseCase: request.modelUseCase,
+            guardrails: request.guardrails,
             adapterURL: request.adapterURL
         )
-        let session: LanguageModelSession
-
-        if let systemPrompt = request.systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !systemPrompt.isEmpty {
-            session = LanguageModelSession(
-                model: model,
-                instructions: Instructions(systemPrompt)
-            )
-        } else {
-            session = LanguageModelSession(model: model)
-        }
+        let session = generation.session
 
         let responseContent: String
         if let generationOptions = request.generationOptions {
@@ -51,27 +68,10 @@ public struct FoundationModelsTextGenerator: FoundationModelTextGenerating {
             responseContent = try await session.respond(to: responsePrompt).content
         }
 
-        let tokenCount: Int
-        #if compiler(>=6.4)
-        if !request.imageAttachments.isEmpty,
-           #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
-            // Transcript tokenization rejects image segments, so report the observed usage.
-            let usage = session.usage
-            tokenCount = usage.input.totalTokenCount + usage.output.totalTokenCount
-        } else {
-            tokenCount = await session.transcript.tokenCount(using: model)
-        }
-        #else
-        tokenCount = await session.transcript.tokenCount(using: model)
-        #endif
-
         return FoundationModelTextGenerationResult(
             content: responseContent,
-            metadata: FoundationModelExecutionMetadata(
-                provider: "Foundation Models",
-                modelIdentifier: request.adapterURL?.lastPathComponent ?? request.modelUseCase.rawValue,
-                tokenCount: tokenCount
-            )
+            // Transcript tokenization rejects image segments, so report the observed usage.
+            metadata: await generation.metadata(preferringObservedUsage: !request.imageAttachments.isEmpty)
         )
     }
 
