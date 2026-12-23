@@ -2,7 +2,22 @@ import Foundation
 import FoundationModels
 
 public struct FoundationModelsDynamicSchemaGenerator: FoundationModelDynamicSchemaGenerating {
-    public init() {}
+    private let source: FoundationModelSessionSource?
+
+    public init() {
+        source = nil
+    }
+
+    #if compiler(>=6.4)
+    /// Generates with the provider's model instead of Apple's system model.
+    ///
+    /// Requests that set `modelUseCase`, `guardrails` or `adapterURL` throw, because those settings
+    /// belong to the system model.
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+    public init(provider: FoundationModelProvider) {
+        source = provider.source
+    }
+    #endif
 
     public func generate(for request: FoundationModelDynamicSchemaGenerationRequest) async throws -> FoundationModelDynamicSchemaGenerationResult {
         let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -10,22 +25,20 @@ public struct FoundationModelsDynamicSchemaGenerator: FoundationModelDynamicSche
             throw FoundationModelsKitError.invalidRequest("Missing prompt")
         }
 
-        let model = try FoundationModelsModelFactory.makeModel(
-            useCase: request.modelUseCase,
-            guardrails: request.guardrails ?? .default,
+        if let source, !source.supportsGuidedGeneration {
+            throw FoundationModelsKitError.unavailableCapability(
+                "\(source.identifier) does not support guided generation"
+            )
+        }
+
+        let generation = try FoundationModelGenerationSession(
+            source: source,
+            systemPrompt: request.systemPrompt,
+            modelUseCase: request.modelUseCase,
+            guardrails: request.guardrails,
             adapterURL: request.adapterURL
         )
-        let session: LanguageModelSession
-
-        if let systemPrompt = request.systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !systemPrompt.isEmpty {
-            session = LanguageModelSession(
-                model: model,
-                instructions: Instructions(systemPrompt)
-            )
-        } else {
-            session = LanguageModelSession(model: model)
-        }
+        let session = generation.session
 
         let output: GeneratedContent
         if let generationOptions = request.generationOptions {
@@ -43,15 +56,9 @@ public struct FoundationModelsDynamicSchemaGenerator: FoundationModelDynamicSche
             ).content
         }
 
-        let tokenCount = await session.transcript.tokenCount(using: model)
-
         return FoundationModelDynamicSchemaGenerationResult(
             output: output,
-            metadata: FoundationModelExecutionMetadata(
-                provider: "Foundation Models",
-                modelIdentifier: request.adapterURL?.lastPathComponent ?? request.modelUseCase.rawValue,
-                tokenCount: tokenCount
-            )
+            metadata: await generation.metadata()
         )
     }
 }
