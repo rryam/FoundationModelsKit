@@ -100,11 +100,74 @@ struct HealthQueryTests {
       sample(.asleepCore, "2026-12-21 22:00:00", "2026-12-21 23:50:00"),
       sample(.asleepCore, "2026-12-22 00:10:00", "2026-12-22 04:20:00"),
       sample(.asleepCore, "2026-12-23 00:30:00", "2026-12-23 08:30:00"),
-      sample(.asleepCore, "2026-12-23 21:00:00", "2026-12-23 22:00:00")
+      sample(.asleepCore, "2026-12-23 23:00:00", "2026-12-23 23:55:00"),
+      sample(.asleepREM, "2026-12-24 00:20:00", "2026-12-24 07:00:00")
     ])
 
     #expect(summary.nights.map(\.day) == [date("2026-12-23 00:00:00"), date("2026-12-22 00:00:00")])
     #expect(summary.averageDuration == 7 * 3_600)
+  }
+
+  @Test("A night stays whole after a flight", arguments: ["Asia/Tokyo", "Australia/Sydney"])
+  func nightReadInAnotherTimeZone(zone: String) {
+    let local = ToolDateFormat(timeZone: TimeZone(identifier: zone)!)
+    let summary = summarize(
+      [
+        sample(.asleepCore, "2026-12-22 23:00:00", "2026-12-23 01:30:00"),
+        sample(.asleepDeep, "2026-12-23 01:34:00", "2026-12-23 04:00:00"),
+        sample(.asleepREM, "2026-12-23 04:05:00", "2026-12-23 07:00:00")
+      ], in: local)
+
+    #expect(summary.nights.map { local.dayString(from: $0.day) } == ["2026-12-23"])
+    #expect(summary.nights.map(\.duration) == [471 * 60])
+  }
+
+  @Test("A sleep that starts before 18:00 counts on the day it ends")
+  func earlyBedtime() {
+    let summary = summarize([
+      sample(.asleepCore, "2026-12-21 17:50:00", "2026-12-22 01:50:00"),
+      sample(.asleepCore, "2026-12-22 18:10:00", "2026-12-23 02:10:00"),
+      sample(.asleepCore, "2026-12-23 17:50:00", "2026-12-24 01:50:00")
+    ])
+
+    #expect(summary.nights == [night("2026-12-23", hours: 8), night("2026-12-22", hours: 8)])
+  }
+
+  @Test("A sleep that goes on after a break past midnight is one sleep")
+  func breakAroundMidnight() {
+    let summary = summarize([
+      sample(.asleepCore, "2026-12-22 21:50:00", "2026-12-22 23:50:00"),
+      sample(.asleepCore, "2026-12-23 00:30:00", "2026-12-23 06:30:00")
+    ])
+
+    #expect(summary.nights == [night("2026-12-23", hours: 8)])
+  }
+
+  @Test("A nap joins the total of its day")
+  func napJoinsItsDay() {
+    let summary = summarize([
+      sample(.asleepCore, "2026-12-22 23:00:00", "2026-12-23 06:00:00"),
+      sample(.asleepUnspecified, "2026-12-23 14:00:00", "2026-12-23 15:00:00")
+    ])
+
+    #expect(summary.nights == [night("2026-12-23", hours: 8)])
+  }
+
+  @Test("A shift worker's sleep counts on the day it is slept")
+  func shiftWorker() {
+    let summary = summarize([
+      sample(.asleepCore, "2026-12-22 09:00:00", "2026-12-22 17:00:00"),
+      sample(.asleepCore, "2026-12-23 09:00:00", "2026-12-23 17:00:00")
+    ])
+
+    #expect(summary.nights == [night("2026-12-23", hours: 8), night("2026-12-22", hours: 8)])
+  }
+
+  @Test("A sleep still going on today counts as far as it is recorded")
+  func ongoingSleep() {
+    let summary = summarize([sample(.asleepCore, "2026-12-22 23:00:00", "2026-12-23 02:00:00")])
+
+    #expect(summary.nights == [night("2026-12-23", hours: 3)])
   }
 
   @Test("Only time in bed gives no nights")
@@ -112,13 +175,23 @@ struct HealthQueryTests {
     #expect(summarize([sample(.inBed, "2026-12-22 22:00:00", "2026-12-23 07:00:00")]).nights.isEmpty)
   }
 
-  private func summarize(_ samples: [SleepSample]) -> SleepSummary {
-    SleepSummary(
-      samples: samples,
-      firstDay: date("2026-12-22 00:00:00"),
-      lastDay: date("2026-12-23 00:00:00"),
+  /// Summarizes 22 and 23 December from the samples that the tool's own query would return.
+  private func summarize(_ samples: [SleepSample], in other: ToolDateFormat? = nil) -> SleepSummary {
+    let format = other ?? format
+    let firstDay = format.date(from: "2026-12-22")!
+    let lastDay = format.date(from: "2026-12-23")!
+    let period = SleepSummary.queryPeriod(
+      firstDay: firstDay, lastDay: lastDay, calendar: format.calendar)
+    return SleepSummary(
+      samples: samples.filter { $0.interval.start < period.end && $0.interval.end > period.start },
+      firstDay: firstDay,
+      lastDay: lastDay,
       calendar: format.calendar
     )
+  }
+
+  private func night(_ day: String, hours: Double) -> SleepSummary.Night {
+    .init(day: format.date(from: day)!, duration: hours * 3_600)
   }
 
   private func sample(

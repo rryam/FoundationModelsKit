@@ -6,14 +6,17 @@ struct SleepSample: Sendable {
   let interval: DateInterval
 }
 
-/// Time asleep per night, where a night runs from 18:00 to 18:00 and belongs to the day it ends on.
+/// Time asleep per day, where each sleep counts in full on the day it ends.
 struct SleepSummary: Equatable, Sendable {
   struct Night: Equatable, Sendable {
     let day: Date
     let duration: TimeInterval
   }
 
-  /// Nights with recorded sleep, latest first.
+  /// Time awake that ends one sleep and starts another; shorter breaks belong to the same sleep.
+  private static let longestBreak: TimeInterval = 3 * 3_600
+
+  /// Days on which a recorded sleep ended, latest first.
   let nights: [Night]
 
   var averageDuration: TimeInterval {
@@ -27,27 +30,36 @@ struct SleepSummary: Equatable, Sendable {
     let asleep = samples.filter { asleepValues.contains($0.value) }.map(\.interval)
 
     var durations: [Date: TimeInterval] = [:]
-    for interval in Self.merged(asleep) {
-      guard let day = Self.night(containing: interval.start, calendar: calendar),
-        day >= firstDay, day <= lastDay
-      else {
-        continue
+    for sleep in Self.sleeps(in: Self.merged(asleep)) {
+      let day = calendar.startOfDay(for: sleep.end)
+      if day >= firstDay, day <= lastDay {
+        durations[day, default: 0] += sleep.duration
       }
-      durations[day, default: 0] += interval.duration
     }
     nights = durations.map { Night(day: $0.key, duration: $0.value) }.sorted { $0.day > $1.day }
   }
 
-  /// The moment the night that ends on `day` begins.
-  static func nightStart(endingOn day: Date, calendar: Calendar) -> Date {
-    calendar.date(byAdding: .day, value: -1, to: day)
-      .flatMap { calendar.date(bySettingHour: 18, minute: 0, second: 0, of: $0) } ?? day
+  /// The period to read samples from, so that every sleep that ends in the range is complete and one
+  /// that goes on after the last day can be told apart from one that ended on it.
+  static func queryPeriod(firstDay: Date, lastDay: Date, calendar: Calendar) -> DateInterval {
+    let dayBefore = calendar.date(byAdding: .day, value: -1, to: firstDay) ?? firstDay
+    let dayAfter = calendar.date(byAdding: .day, value: 1, to: lastDay) ?? lastDay
+    return DateInterval(
+      start: calendar.startOfDay(for: dayBefore),
+      end: calendar.startOfDay(for: dayAfter) + longestBreak
+    )
   }
 
-  private static func night(containing date: Date, calendar: Calendar) -> Date? {
-    let day = calendar.startOfDay(for: date)
-    guard calendar.component(.hour, from: date) >= 18 else { return day }
-    return calendar.date(byAdding: .day, value: 1, to: day).map(calendar.startOfDay(for:))
+  private static func sleeps(in intervals: [DateInterval]) -> [(end: Date, duration: TimeInterval)] {
+    var sleeps: [(end: Date, duration: TimeInterval)] = []
+    for interval in intervals {
+      if let last = sleeps.last, interval.start.timeIntervalSince(last.end) < longestBreak {
+        sleeps[sleeps.count - 1] = (interval.end, last.duration + interval.duration)
+      } else {
+        sleeps.append((interval.end, interval.duration))
+      }
+    }
+    return sleeps
   }
 
   private static func merged(_ intervals: [DateInterval]) -> [DateInterval] {

@@ -324,9 +324,9 @@ public struct HealthTool: Tool {
     }
 
     let calendar = dateFormat.calendar
-    let datePredicate = HKQuery.predicateForSamples(
-      withStart: SleepSummary.nightStart(endingOn: range.firstDay, calendar: calendar),
-      end: range.end)
+    let period = SleepSummary.queryPeriod(
+      firstDay: range.firstDay, lastDay: range.lastDay, calendar: calendar)
+    let datePredicate = HKQuery.predicateForSamples(withStart: period.start, end: period.end)
     let samplePredicate = HKSamplePredicate.categorySample(
       type: sleepType, predicate: datePredicate)
 
