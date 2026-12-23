@@ -125,7 +125,9 @@ public final class FoundationModelToolSchema: Codable, Equatable, Sendable {
             items: items,
             minimumItems: jsonSchema.minimumItems,
             maximumItems: jsonSchema.maximumItems,
-            enumValues: jsonSchema.enumValues?.map(FoundationModelToolValue.string)
+            enumValues: jsonSchema.enumValues?.map(FoundationModelToolValue.string),
+            minimum: jsonSchema.minimum,
+            maximum: jsonSchema.maximum
         )
     }
 
