@@ -246,18 +246,10 @@ public struct WeatherTool: Tool {
     ])
   }
 
-  private func createErrorOutput(for cityName: String, error: Error) -> GeneratedContent {
+  func createErrorOutput(for cityName: String, error: Error) -> GeneratedContent {
     return GeneratedContent(properties: [
       "city": cityName,
-      "error": "Unable to fetch weather data: \(error.localizedDescription)",
-      "temperature": 0,
-      "condition": "Unknown",
-      "humidity": 0,
-      "windSpeed": 0,
-      "feelsLike": 0,
-      "pressure": 0,
-      "precipitation": 0,
-      "unit": "Celsius"
+      "error": "Unable to fetch weather data: \(error.localizedDescription)"
     ])
   }
 }
