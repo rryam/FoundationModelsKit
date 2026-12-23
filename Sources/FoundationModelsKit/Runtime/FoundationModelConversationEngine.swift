@@ -4,7 +4,7 @@ import FoundationModels
 @MainActor
 public final class FoundationModelConversationEngine {
     public var onStateChange: (@MainActor () -> Void)?
-    public private(set) var session: LanguageModelSession
+    public internal(set) var session: LanguageModelSession
     public private(set) var sessionCount: Int = 1
     public private(set) var currentTokenCount: Int = 0
     public private(set) var currentTokenUsage: ModelTokenUsage?
@@ -143,7 +143,11 @@ public final class FoundationModelConversationEngine {
         resetSession()
     }
 
+    /// Starts an empty conversation from the base instructions. Nothing from the previous
+    /// conversation carries over, including a summary recovered after a context overflow, and a
+    /// message still being sent throws `CancellationError`.
     public func clear() {
+        sessionInstructions = configuration.baseInstructions
         resetSession()
     }
     public func cancelActiveResponse() {
@@ -224,21 +228,20 @@ public final class FoundationModelConversationEngine {
         onPartialResponse: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let prompt = try validatedPrompt(from: content)
+        let resetID = sessionResetID
         do {
-            if await shouldApplyWindow() {
-                await applySlidingWindow()
-            }
+            try await applySlidingWindowIfNeeded(resetID: resetID)
 
             let response = try await streamResponse(
                 to: prompt,
                 generationOptions: generationOptions,
                 onPartialResponse: onPartialResponse
             )
-            await updateTokenCount()
-            return response
+            return try await finishTurn(with: response, resetID: resetID)
         } catch where FoundationModelErrorProjection.isContextOverflow(error) {
             return try await recoverFromContextOverflow(
                 userMessage: prompt,
+                resetID: resetID,
                 generationOptions: generationOptions,
                 responseMode: .streaming,
                 onPartialResponse: onPartialResponse
@@ -251,20 +254,19 @@ public final class FoundationModelConversationEngine {
         generationOptions: FoundationModelGenerationOptions? = nil
     ) async throws -> String {
         let prompt = try validatedPrompt(from: content)
+        let resetID = sessionResetID
         do {
-            if await shouldApplyWindow() {
-                await applySlidingWindow()
-            }
+            try await applySlidingWindowIfNeeded(resetID: resetID)
 
             let response = try await oneShotResponse(
                 to: prompt,
                 generationOptions: generationOptions
             )
-            await updateTokenCount()
-            return response
+            return try await finishTurn(with: response, resetID: resetID)
         } catch where FoundationModelErrorProjection.isContextOverflow(error) {
             return try await recoverFromContextOverflow(
                 userMessage: prompt,
+                resetID: resetID,
                 generationOptions: generationOptions,
                 responseMode: .oneShot,
                 onPartialResponse: nil
@@ -315,32 +317,43 @@ private extension FoundationModelConversationEngine {
         )
     }
 
-    func applySlidingWindow() async {
-        guard configuration.enableSlidingWindow, configuration.tools.isEmpty, configuration.modelRuntime == .onDevice else {
-            return
-        }
+    func applySlidingWindowIfNeeded(resetID: UUID) async throws {
+        let needsWindow = await shouldApplyWindow()
+        try checkNotReset(since: resetID)
+        guard needsWindow else { return }
 
         isApplyingWindow = true
         notifyStateChange()
 
         let windowEntries = await slidingWindowEntries(from: session.transcript)
-        let transcript = slidingWindowTranscript(from: windowEntries)
+        try checkNotReset(since: resetID)
 
-        session = LanguageModelSession(model: model, transcript: transcript)
+        session = LanguageModelSession(
+            model: model,
+            transcript: slidingWindowTranscript(from: windowEntries)
+        )
         sessionCount += 1
         await updateTokenCount(usageSource: .context)
+        try checkNotReset(since: resetID)
 
         isApplyingWindow = false
         notifyStateChange()
+        try checkNotReset(since: resetID)
+    }
+
+    func checkNotReset(since resetID: UUID) throws {
+        guard sessionResetID == resetID else { throw CancellationError() }
     }
 
     func updateTokenCount(usageSource: FoundationModelConversationTokenUsageSource = .accumulatedSession) async {
+        let session = session
         let snapshot = await foundationModelConversationTokenSnapshot(
             session: session,
             model: model,
             runtime: configuration.modelRuntime,
             usageSource: usageSource
         )
+        guard session === self.session else { return }
         currentTokenCount = snapshot.legacyTokenCount
         currentTokenUsage = snapshot.usage
         notifyStateChange()
@@ -357,6 +370,7 @@ private extension FoundationModelConversationEngine {
             guard let self else {
                 throw CancellationError()
             }
+            try Task.checkCancellation()
 
             let latest = try await self.performStreamingResponse(
                 to: prompt,
@@ -386,6 +400,15 @@ private extension FoundationModelConversationEngine {
         generationOptions: FoundationModelGenerationOptions?,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
+        #if DEBUG
+        if let responseOverride {
+            let response = try await responseOverride(prompt, generationOptions)
+            try Task.checkCancellation()
+            onPartialResponse?(response)
+            return response
+        }
+        #endif
+
         if let generationOptions {
             return try await streamWithGenerationOptions(
                 prompt: prompt,
@@ -409,6 +432,7 @@ private extension FoundationModelConversationEngine {
             guard let self else {
                 throw CancellationError()
             }
+            try Task.checkCancellation()
             let response = try await self.respond(to: prompt, generationOptions: generationOptions)
             try Task.checkCancellation()
             return response
@@ -440,6 +464,7 @@ private extension FoundationModelConversationEngine {
                 options: generationOptions.foundationModelsValue,
                 contextOptions: contextOptions
             ) {
+                try Task.checkCancellation()
                 latest = snapshot.content
                 onPartialResponse?(snapshot.content)
             }
@@ -451,6 +476,7 @@ private extension FoundationModelConversationEngine {
             to: Prompt(prompt),
             options: generationOptions.foundationModelsValue
         ) {
+            try Task.checkCancellation()
             latest = snapshot.content
             onPartialResponse?(snapshot.content)
         }
@@ -469,6 +495,7 @@ private extension FoundationModelConversationEngine {
                 to: Prompt(prompt),
                 contextOptions: contextOptions
             ) {
+                try Task.checkCancellation()
                 latest = snapshot.content
                 onPartialResponse?(snapshot.content)
             }
@@ -477,6 +504,7 @@ private extension FoundationModelConversationEngine {
         #endif
 
         for try await snapshot in session.streamResponse(to: Prompt(prompt)) {
+            try Task.checkCancellation()
             latest = snapshot.content
             onPartialResponse?(snapshot.content)
         }
@@ -537,11 +565,12 @@ private extension FoundationModelConversationEngine {
 
     func recoverFromContextOverflow(
         userMessage: String,
+        resetID: UUID,
         generationOptions: FoundationModelGenerationOptions?,
         responseMode: ResponseMode,
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
-        let resetID = sessionResetID
+        try checkNotReset(since: resetID)
         isSummarizing = true
         notifyStateChange()
 
@@ -551,6 +580,7 @@ private extension FoundationModelConversationEngine {
                 notifyStateChange()
             }
         }
+        try checkNotReset(since: resetID)
 
         guard sessionResetID == resetID else { throw CancellationError() }
         do {
@@ -585,7 +615,13 @@ private extension FoundationModelConversationEngine {
             response = try await oneShotResponse(to: userMessage, generationOptions: generationOptions)
         }
 
+        return try await finishTurn(with: response, resetID: resetID)
+    }
+
+    func finishTurn(with response: String, resetID: UUID) async throws -> String {
+        try checkNotReset(since: resetID)
         await updateTokenCount()
+        try checkNotReset(since: resetID)
         return response
     }
 
