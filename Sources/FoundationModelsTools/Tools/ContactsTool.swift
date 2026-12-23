@@ -18,8 +18,9 @@ import FoundationModelsKit
 /// ``ToolMutationExecutionError`` and nothing is written.
 ///
 /// The following actions are supported:
-/// - `search`: Search contacts by name, email, or phone number
-/// - `read`: Read detailed information for a specific contact by ID
+/// - `search`: Search contacts by name, full email address, or phone number
+/// - `read`: Read detailed information for a specific contact by ID, without its note, which
+///   apps can only fetch with the `com.apple.developer.contacts.notes` entitlement
 /// - `create`: Create a new contact with provided information
 ///
 /// ```swift
@@ -43,8 +44,8 @@ public struct ContactsTool: Tool {
         @Guide(description: "The action to perform: 'search', 'read', 'create'")
         public var action: String
 
-        /// Name to search for (for search action)
-        @Guide(description: "Name to search for (for search action)")
+        /// Name, full email address, or phone number to search for (for search action)
+        @Guide(description: "Name, full email address, or phone number to search for (for search action)")
         public var name: String?
 
         /// Contact identifier for reading
@@ -166,7 +167,9 @@ public struct ContactsTool: Tool {
     }
 
     private func searchContacts(query: String?) throws -> GeneratedContent {
-        guard let searchQuery = query, !searchQuery.isEmpty else {
+        guard let searchQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !searchQuery.isEmpty
+        else {
             return createErrorOutput(error: ContactsError.missingQuery)
         }
 
@@ -179,34 +182,10 @@ public struct ContactsTool: Tool {
             CNContactIdentifierKey as CNKeyDescriptor
         ]
 
-        let predicate = CNContact.predicateForContacts(matchingName: searchQuery)
-
         do {
-            let contacts = try store.unifiedContacts(matching: predicate, keysToFetch: keysToFetch)
-
-            if contacts.isEmpty {
-                // Try searching by email or phone
-                let allContacts = try store.unifiedContacts(
-                    matching: NSPredicate(value: true),
-                    keysToFetch: keysToFetch
-                )
-
-                let filteredContacts = allContacts.filter { contact in
-                    // Check emails
-                    for email in contact.emailAddresses where email.value.contains(searchQuery) {
-                        return true
-                    }
-                    // Check phone numbers
-                    for phone in contact.phoneNumbers where phone.value.stringValue.contains(searchQuery) {
-                        return true
-                    }
-                    return false
-                }
-
-                return formatContactsOutput(
-                    contacts: filteredContacts.map(ContactSearchResult.init),
-                    query: searchQuery
-                )
+            var contacts: [CNContact] = []
+            for lookup in ContactLookup.lookups(for: searchQuery) where contacts.isEmpty {
+                contacts = try store.unifiedContacts(matching: lookup.predicate, keysToFetch: keysToFetch)
             }
 
             return formatContactsOutput(contacts: contacts.map(ContactSearchResult.init), query: searchQuery)
@@ -227,8 +206,7 @@ public struct ContactsTool: Tool {
             CNContactPhoneNumbersKey as CNKeyDescriptor,
             CNContactOrganizationNameKey as CNKeyDescriptor,
             CNContactPostalAddressesKey as CNKeyDescriptor,
-            CNContactBirthdayKey as CNKeyDescriptor,
-            CNContactNoteKey as CNKeyDescriptor
+            CNContactBirthdayKey as CNKeyDescriptor
         ]
 
         do {
@@ -252,8 +230,7 @@ public struct ContactsTool: Tool {
                 "emails": contact.emailAddresses.map { $0.value as String },
                 "phoneNumbers": contact.phoneNumbers.map { $0.value.stringValue },
                 "addresses": addresses,
-                "birthday": contact.birthday?.date?.description ?? "",
-                "note": contact.note
+                "birthday": contact.birthday.flatMap(Self.birthdayText) ?? ""
             ])
         } catch {
             return createErrorOutput(error: error)
@@ -369,6 +346,33 @@ struct ContactDraft: Sendable {
     }
 }
 
+enum ContactLookup: Equatable {
+    case name(String)
+    case email(String)
+    case phone(String)
+
+    /// The lookups to try in order, until one finds a contact.
+    static func lookups(for query: String) -> [ContactLookup] {
+        if query.contains("@") {
+            return [.email(query)]
+        }
+        let isPhoneNumber = query.filter(\.isNumber).count >= 3
+            && query.allSatisfy { $0.isNumber || $0.isWhitespace || "+-().".contains($0) }
+        return isPhoneNumber ? [.phone(query), .name(query)] : [.name(query)]
+    }
+
+    var predicate: NSPredicate {
+        switch self {
+        case .name(let name):
+            CNContact.predicateForContacts(matchingName: name)
+        case .email(let email):
+            CNContact.predicateForContacts(matchingEmailAddress: email)
+        case .phone(let phone):
+            CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
+        }
+    }
+}
+
 struct ContactSearchResult: Sendable {
     let id: String
     let givenName: String
@@ -404,6 +408,13 @@ struct ContactSearchResult: Sendable {
 }
 
 extension ContactsTool {
+    /// `YYYY-MM-DD`, or `MM-DD` for a birthday without a year.
+    static func birthdayText(_ birthday: DateComponents) -> String? {
+        guard let month = birthday.month, let day = birthday.day else { return nil }
+        let monthAndDay = String(format: "%02d-%02d", month, day)
+        return birthday.year.map { String(format: "%04d-", $0) + monthAndDay } ?? monthAndDay
+    }
+
     static func formatContactSearchResults(_ contacts: [ContactSearchResult]) -> String {
         var contactsDescription = ""
 
