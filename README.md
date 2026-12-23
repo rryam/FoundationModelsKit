@@ -405,7 +405,7 @@ Available tools:
 - `WeatherTool`: current weather through OpenMeteo
 - `WebTool`: Exa-backed web search
 - `WebMetadataTool`: page title, description, and image metadata
-- `ContactsTool`: search, read, and create contacts
+- `ContactsTool`: search, read, and create contacts; it does not read contact notes, which need an Apple-granted entitlement
 - `CalendarReadTool`: query and read events
 - `CalendarMutationTool`: create and update events after app-owned confirmation
 - `RemindersReadTool`: query reminders
@@ -424,6 +424,10 @@ Calendar and Reminders use four public boundaries:
 2. Mutation services (`CalendarMutating` and `RemindersMutating`) are injected into mutation-only tools.
 3. `ToolMutationConfirming` belongs to the host app and reviews the exact `ToolMutationRequest` immediately before execution.
 4. Every executed mutation returns a typed `ToolMutationReceipt`, including the committed resource identifier. Failures throw `ToolMutationExecutionError` with the same receipt.
+
+EventKit gives every occurrence of a repeating event the same identifier. The tools therefore return `CalendarEventRecord.occurrenceID` as the event ID, and updating a repeating event with its bare `id` is refused. An occurrence is found by its ID up to two years from its original date.
+
+A calendar or reminder list name that does not exist fails instead of falling back to the default, and the error text the model sees lists the names of the writable ones.
 
 Receipts distinguish `.notAttempted`, `.notCommitted`, `.committed`, and `.unknown`. An EventKit error after a save begins is intentionally `.unknown`; callers must not claim that a retry is safe when the system cannot prove whether the first write committed.
 

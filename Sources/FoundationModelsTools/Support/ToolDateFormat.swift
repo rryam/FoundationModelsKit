@@ -33,17 +33,21 @@ struct ToolDateFormat: Sendable {
     else {
       return nil
     }
-    let startOfDay = calendar.startOfDay(for: noon)
-
     guard let hourText = match.4, let minuteText = match.5 else {
-      return requiresTime ? nil : startOfDay
+      return requiresTime ? nil : calendar.startOfDay(for: noon)
     }
     guard let hour = Int(hourText), let minute = Int(minuteText), let second = Int(match.6 ?? "0"),
       hour < 24, minute < 60, second < 60
     else {
       return nil
     }
-    return calendar.date(bySettingHour: hour, minute: minute, second: second, of: startOfDay)
+    let wanted = DateComponents(
+      year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+    guard let date = calendar.date(from: wanted) else { return nil }
+    if calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date) == wanted {
+      return date
+    }
+    return timeZone.nextDaylightSavingTimeTransition(after: date.addingTimeInterval(-86_400))
   }
 
   /// `YYYY-MM-DD HH:mm:ss`

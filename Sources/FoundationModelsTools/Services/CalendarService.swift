@@ -122,6 +122,32 @@ public struct CalendarEventChanges: Codable, Hashable, Sendable {
   }
 }
 
+extension CalendarEventChanges {
+  /// Moves the end along when only the start changes, so that the event keeps its length.
+  package func keepingLength(
+    from currentStart: Date,
+    to currentEnd: Date,
+    isAllDay: Bool,
+    calendar: Calendar = .current
+  ) -> CalendarEventChanges {
+    guard let startDate, endDate == nil else { return self }
+
+    var newEnd = startDate.addingTimeInterval(currentEnd.timeIntervalSince(currentStart))
+    if isAllDay {
+      // All-day events span calendar days, which daylight saving makes longer or shorter.
+      let lastDay = calendar.startOfDay(for: currentEnd)
+      let days = Int(
+        (lastDay.timeIntervalSince(calendar.startOfDay(for: currentStart)) / 86_400).rounded())
+      let endsAtMidnight = currentEnd == lastDay && days > 0
+      newEnd = calendar.date(
+        byAdding: .day, value: endsAtMidnight ? days : days + 1, to: calendar.startOfDay(for: startDate)
+      ).map { calendar.startOfDay(for: $0) - (endsAtMidnight ? 0 : 1) } ?? newEnd
+    }
+    return CalendarEventChanges(
+      title: title, startDate: startDate, endDate: newEnd, location: location, notes: notes)
+  }
+}
+
 public protocol CalendarReading: Sendable {
   func requestCalendarReadAccess() async throws -> Bool
   func calendarEvents(from startDate: Date, to endDate: Date) async throws -> [CalendarEventRecord]
@@ -210,6 +236,8 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
       throw CalendarEventReference.missingOccurrence
     }
 
+    let changes = changes.keepingLength(
+      from: event.startDate, to: event.endDate, isAllDay: event.isAllDay)
     if let title = changes.title {
       event.title = title
     }
@@ -260,15 +288,25 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     }
 
     // An occurrence keeps its original date after it is moved, so look around that date as well.
-    let margin: TimeInterval = 31 * 86_400
-    let predicate = eventStore.predicateForEvents(
-      withStart: occurrenceDate.addingTimeInterval(-margin),
-      end: occurrenceDate.addingTimeInterval(margin),
-      calendars: event.calendar.map { [$0] }
-    )
-    return eventStore.events(matching: predicate).first {
-      reference.matches(eventIdentifier: $0.eventIdentifier, occurrenceDate: $0.occurrenceDate)
+    // EventKit searches four years at most, so the wider look covers two years each way.
+    for days in [31.0, 730.0] {
+      let margin = days * 86_400
+      let predicate = eventStore.predicateForEvents(
+        withStart: occurrenceDate.addingTimeInterval(-margin),
+        end: occurrenceDate.addingTimeInterval(margin),
+        calendars: event.calendar.map { [$0] }
+      )
+      var match: EKEvent?
+      eventStore.enumerateEvents(matching: predicate) { event, stop in
+        if reference.matches(
+          eventIdentifier: event.eventIdentifier, occurrenceDate: event.occurrenceDate) {
+          match = event
+          stop.pointee = true
+        }
+      }
+      if let match { return match }
     }
+    return nil
   }
 
   private func calendar(named name: String?) throws -> EKCalendar? {
