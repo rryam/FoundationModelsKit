@@ -12,8 +12,16 @@ public struct FoundationModelTextGenerationRecord: Codable, Equatable, Sendable 
     public init(
         sequence: Int,
         request: FoundationModelTextGenerationRequest,
+        outcome: FoundationModelRecordedGenerationOutcome
+    ) {
+        self.init(sequence: sequence, request: request, outcome: outcome, providerIdentifier: nil)
+    }
+
+    public init(
+        sequence: Int,
+        request: FoundationModelTextGenerationRequest,
         outcome: FoundationModelRecordedGenerationOutcome,
-        providerIdentifier: String? = nil
+        providerIdentifier: String?
     ) {
         self.sequence = max(0, sequence)
         self.request = request

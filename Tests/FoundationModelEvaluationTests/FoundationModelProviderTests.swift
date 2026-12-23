@@ -128,9 +128,10 @@ struct FoundationModelProviderTests {
 func cassetteWithoutProviderKeepsFormat() async throws {
     let request = FoundationModelTextGenerationRequest(prompt: "Hello", context: .init(source: .cli))
     let result = FoundationModelTextGenerationResult(content: "Recorded")
+    let makeRecord = FoundationModelTextGenerationRecord.init(sequence:request:outcome:)
     let cassette = FoundationModelTextGenerationCassette(
         fingerprint: .current,
-        records: [.init(sequence: 0, request: request, outcome: .success(result))]
+        records: [makeRecord(0, request, .success(result))]
     )
     let data = try JSONEncoder().encode(cassette)
 

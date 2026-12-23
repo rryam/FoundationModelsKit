@@ -26,7 +26,7 @@ public struct FoundationModelTextGenerationCassette: Codable, Equatable, Sendabl
     }
 
     public init(
-        formatVersion: Int,
+        formatVersion: Int = currentFormatVersion,
         fingerprint: FoundationModelRuntimeFingerprint,
         records: [FoundationModelTextGenerationRecord]
     ) {
