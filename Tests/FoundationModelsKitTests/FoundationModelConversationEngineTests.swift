@@ -63,11 +63,56 @@ struct FoundationModelConversationEngineTests {
     engine.responseOverride = { _, _ in "New reply" }
     #expect(try await engine.sendMessage("New question") == "New reply")
     #expect(!Array(engine.session.transcript).description.contains("SECRET"))
-    let instructions = Array(engine.session.transcript).compactMap { entry -> String? in
-      guard case .instructions = entry else { return nil }
-      return entry.textContentJoined()
+    #expect(instructionTexts(in: engine.session) == ["Answer briefly."])
+  }
+
+  @Test("Clearing from inside a state change keeps the old chat out of the new session", arguments: [
+    (isTrimming: true, change: 1, promptCount: 0),
+    (isTrimming: true, change: 2, promptCount: 0),
+    (isTrimming: true, change: 3, promptCount: 0),
+    (isTrimming: true, change: 4, promptCount: 1),
+    (isTrimming: false, change: 1, promptCount: 1),
+    (isTrimming: false, change: 2, promptCount: 1),
+    (isTrimming: false, change: 3, promptCount: 2)
+  ])
+  func clearInsideStateChange(isTrimming: Bool, change: Int, promptCount: Int) async throws {
+    let engine = makeEngine(enableSlidingWindow: isTrimming)
+    engine.session = LanguageModelSession(
+      model: .default,
+      transcript: Transcript(entries: makeTurns(isTrimming ? 200 : 2))
+    )
+    var prompts: [String] = []
+    var summaryCount = 0
+    var changes = 0
+    var clearedSession: LanguageModelSession?
+    engine.conversationSummaryOverride = { _ in
+      summaryCount += 1
+      return FoundationModelConversationSummary(summary: "SECRET summary", keyTopics: [], userPreferences: [])
     }
-    #expect(instructions == ["Answer briefly."])
+    engine.responseOverride = { prompt, _ in
+      prompts.append(prompt)
+      if !isTrimming, prompts.count == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "SECRET reply"
+    }
+    engine.onStateChange = {
+      changes += 1
+      guard changes == change else { return }
+      engine.clear()
+      clearedSession = engine.session
+    }
+
+    await #expect(throws: CancellationError.self) { try await engine.sendMessage("SECRET question") }
+
+    #expect(prompts.count == promptCount)
+    #expect(summaryCount == (isTrimming || change == 1 ? 0 : 1))
+    #expect(engine.session === clearedSession)
+    #expect(!Array(engine.session.transcript).description.contains("SECRET"))
+    #expect(instructionTexts(in: engine.session) == ["Answer briefly."])
+    #expect(engine.currentTokenCount == 0)
+    #expect(!engine.isApplyingWindow)
+    #expect(!engine.isSummarizing)
   }
 
   @Test("Recovery splits a conversation larger than the context and carries the summary forward")
@@ -199,6 +244,16 @@ struct FoundationModelConversationEngineTests {
       case .duringFirstResponse, .duringSummary: 1
       case .duringRetry, .afterRetryResponse, .afterRecovery: 2
       }
+    }
+  }
+
+  private func instructionTexts(in session: LanguageModelSession) -> [String] {
+    session.transcript.compactMap { entry in
+      guard case .instructions(let instructions) = entry else { return nil }
+      return instructions.segments.compactMap { segment in
+        guard case .text(let text) = segment else { return nil }
+        return text.content
+      }.joined()
     }
   }
 

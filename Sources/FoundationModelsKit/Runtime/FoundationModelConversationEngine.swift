@@ -345,6 +345,7 @@ private extension FoundationModelConversationEngine {
 
         isApplyingWindow = false
         notifyStateChange()
+        try checkNotReset(since: resetID)
     }
 
     func checkNotReset(since resetID: UUID) throws {
@@ -586,6 +587,7 @@ private extension FoundationModelConversationEngine {
                 notifyStateChange()
             }
         }
+        try checkNotReset(since: resetID)
 
         do {
             let summary = try await generateConversationSummary(resetID: resetID)
