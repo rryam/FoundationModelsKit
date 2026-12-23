@@ -122,12 +122,17 @@ private extension Transcript {
       return base
     }
 
+    // Apple's tokenizer rejects a transcript that starts with a tool output, so only count whole turns.
+    let turnStarts = conversation.indices.filter { index in
+      if case .prompt = conversation[index] { return true }
+      return index == 0
+    }
     var low = 0
-    var high = conversation.count
+    var high = turnStarts.count
 
     while low < high {
       let midpoint = (low + high + 1) / 2
-      let candidate = base + Array(conversation.suffix(midpoint))
+      let candidate = base + Array(conversation[turnStarts[turnStarts.count - midpoint]...])
 
       guard let candidateTokens = try? await model.tokenCount(for: candidate) else {
         return nil
@@ -140,7 +145,8 @@ private extension Transcript {
       }
     }
 
-    return base + conversation.suffixOfWholeTurns(low)
+    guard low > 0 else { return base }
+    return base + Array(conversation[turnStarts[turnStarts.count - low]...])
   }
   #endif
 }
