@@ -23,7 +23,7 @@ private extension Unicode.Scalar {
   /// JSON, code and identifiers.
   var estimatedTokens: Double {
     switch value {
-    case 0x30...0x39: 1 // Digits
+    case _ where properties.numericType == .decimal: 1 // Digits of any script
     case 0x20, 0x41...0x5A, 0x61...0x7A: 1 / charactersPerToken // Space and ASCII letters
     case ..<0x80: 0.7 // ASCII punctuation and line breaks
     case ..<0x250, 0x1E00..<0x1F00: 0.9 // Accented Latin letters
