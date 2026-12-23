@@ -183,12 +183,13 @@ public struct ContactsTool: Tool {
         ]
 
         do {
-            var contacts: [CNContact] = []
-            for lookup in ContactLookup.lookups(for: searchQuery) where contacts.isEmpty {
-                contacts = try store.unifiedContacts(matching: lookup.predicate, keysToFetch: keysToFetch)
+            var results: [ContactSearchResult] = []
+            for lookup in ContactLookup.lookups(for: searchQuery) where results.isEmpty {
+                results = try store.unifiedContacts(matching: lookup.predicate, keysToFetch: keysToFetch)
+                    .map { ContactSearchResult(contact: $0, matching: lookup) }
             }
 
-            return formatContactsOutput(contacts: contacts.map(ContactSearchResult.init), query: searchQuery)
+            return formatContactsOutput(contacts: results, query: searchQuery)
         } catch {
             return createErrorOutput(error: error)
         }
@@ -356,9 +357,37 @@ enum ContactLookup: Equatable {
         if query.contains("@") {
             return [.email(query)]
         }
-        let isPhoneNumber = query.filter(\.isNumber).count >= 3
-            && query.allSatisfy { $0.isNumber || $0.isWhitespace || "+-().".contains($0) }
-        return isPhoneNumber ? [.phone(query), .name(query)] : [.name(query)]
+        return phoneNumber(in: query).map { [.phone($0), .name(query)] } ?? [.name(query)]
+    }
+
+    /// The phone number in `text` without a `tel:` scheme or an extension, or `nil` if it is not one.
+    static func phoneNumber(in text: String) -> String? {
+        let number = text.lowercased()
+            .replacing(/^\s*tel:/, with: "")
+            .replacing(/\s*(?:;ext=\d+|[,;][\d,;#*\s]*|(?:extension|ext\.?|x|#)\s*\d+)\s*$/, with: "")
+            .trimmingCharacters(in: .whitespaces)
+        let isPhoneNumber = number.filter(\.isNumber).count >= 3
+            && number.allSatisfy { $0.isNumber || $0.isWhitespace || "+-()./".contains($0) }
+        return isPhoneNumber ? number : nil
+    }
+
+    /// The value the lookup matched, or the first one when it matched something else.
+    func preferredEmail(from emails: [String]) -> String? {
+        guard case .email(let wanted) = self else { return emails.first }
+        return emails.first { $0.caseInsensitiveCompare(wanted) == .orderedSame } ?? emails.first
+    }
+
+    func preferredPhone(from phones: [String]) -> String? {
+        guard case .phone(let wanted) = self else { return phones.first }
+        return phones.first { Self.isSamePhone($0, wanted) } ?? phones.first
+    }
+
+    /// Compares digits, allowing one number to leave out its country code or have a trunk zero.
+    private static func isSamePhone(_ lhs: String, _ rhs: String) -> Bool {
+        let numbers = [lhs, rhs]
+            .map { String((phoneNumber(in: $0) ?? $0).filter(\.isNumber).drop { $0 == "0" }) }
+            .sorted { $0.count < $1.count }
+        return numbers[0] == numbers[1] || (numbers[0].count >= 7 && numbers[1].hasSuffix(numbers[0]))
     }
 
     var predicate: NSPredicate {
@@ -397,12 +426,12 @@ struct ContactSearchResult: Sendable {
         self.organization = organization
     }
 
-    init(contact: CNContact) {
+    init(contact: CNContact, matching lookup: ContactLookup) {
         self.id = contact.identifier
         self.givenName = contact.givenName
         self.familyName = contact.familyName
-        self.email = contact.emailAddresses.first?.value as String?
-        self.phone = contact.phoneNumbers.first?.value.stringValue
+        self.email = lookup.preferredEmail(from: contact.emailAddresses.map { $0.value as String })
+        self.phone = lookup.preferredPhone(from: contact.phoneNumbers.map(\.value.stringValue))
         self.organization = contact.organizationName.isEmpty ? nil : contact.organizationName
     }
 }

@@ -205,8 +205,7 @@ public struct CalendarMutationTool: Tool {
   public func execute(
     arguments: Arguments
   ) async throws -> ToolMutationExecution<CalendarEventRecord> {
-    let prepared = try prepare(arguments)
-    let request = try await mutationRequest(for: prepared)
+    let (prepared, request) = try await confirmable(try prepare(arguments))
     let service = service
 
     return try await executor.execute(
@@ -357,10 +356,13 @@ public struct CalendarMutationTool: Tool {
     return date
   }
 
-  private func mutationRequest(for mutation: PreparedMutation) async throws -> ToolMutationRequest {
+  /// The mutation with everything it will write, and the request that shows it to the person.
+  private func confirmable(
+    _ mutation: PreparedMutation
+  ) async throws -> (PreparedMutation, ToolMutationRequest) {
     switch mutation {
     case .create(let draft):
-      return ToolMutationRequest(
+      let request = ToolMutationRequest(
         toolName: name,
         action: "create",
         summary: "Create calendar event '\(draft.title)' from "
@@ -368,9 +370,16 @@ public struct CalendarMutationTool: Tool {
           + ToolDateFormat().string(from: draft.endDate),
         details: mutationDetails(for: draft)
       )
-    case .update(let id, let changes):
-      let event = try await currentEvent(id: id, changes: changes)
-      return updateRequest(id: id, changes: changes, event: event)
+      return (mutation, request)
+    case .update(let id, let requested):
+      let event = try await currentEvent(id: id, changes: requested)
+      let changes = event.map {
+        requested.keepingLength(from: $0.startDate, to: $0.endDate, isAllDay: $0.isAllDay)
+      } ?? requested
+      return (
+        .update(id: id, changes: changes),
+        updateRequest(id: id, changes: changes, event: event)
+      )
     }
   }
 

@@ -73,6 +73,72 @@ struct ToolMutationTargetTests {
         ToolMutationDetail(label: "Current Start", value: ToolDateFormat().string(from: start + week))))
   }
 
+  @Test(
+    "Moving only the start of an event keeps its length and confirms both times",
+    arguments: [-4 * 3_600.0, 5 * 3_600.0]
+  )
+  func movingStartKeepsLength(offset: TimeInterval) async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let service = InMemoryCalendarService(events: [event])
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let format = ToolDateFormat()
+
+    let execution = try await CalendarMutationTool(service: service, confirmation: confirmer)
+      .execute(
+        arguments: .init(
+          action: "update", startDate: format.string(from: event.startDate + offset), eventId: event.id))
+
+    #expect(execution.value.startDate == event.startDate + offset)
+    #expect(execution.value.endDate == event.endDate + offset)
+    let details = try #require(await confirmer.requests().first?.details)
+    #expect(details.contains(.init(label: "Start", value: format.string(from: event.startDate + offset))))
+    #expect(details.contains(.init(label: "End", value: format.string(from: event.endDate + offset))))
+  }
+
+  @Test("A service asked directly to move only the start keeps the length too")
+  func serviceKeepsLength() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let service = InMemoryCalendarService(events: [event])
+
+    let moved = try await service.updateCalendarEvent(
+      id: event.id, changes: CalendarEventChanges(startDate: event.startDate + week))
+
+    #expect(moved?.endDate == event.endDate + week)
+  }
+
+  @Test("A moved all-day event stays on its days when daylight saving starts")
+  func allDayEventKeepsItsDays() {
+    let format = ToolDateFormat(timeZone: TimeZone(identifier: "America/New_York")!)
+    let moved = CalendarEventChanges(startDate: format.date(from: "2026-03-08")).keepingLength(
+      from: format.date(from: "2026-03-01")!, to: format.date(from: "2026-03-01 23:59:59")!,
+      isAllDay: true, calendar: format.calendar)
+
+    #expect(moved.endDate == format.date(from: "2026-03-08 23:59:59"))
+  }
+
+  @Test("A moved all-day event stays on its day when that day loses its last hour")
+  func allDayEventOnDayWithoutLastHour() {
+    let format = ToolDateFormat(timeZone: TimeZone(identifier: "America/Nuuk")!)
+    let changes = CalendarEventChanges(startDate: format.date(from: "2026-03-28"))
+    let start = format.date(from: "2026-03-01")!
+
+    let inclusive = changes.keepingLength(
+      from: start, to: format.date(from: "2026-03-01 23:59:59")!, isAllDay: true, calendar: format.calendar)
+    let exclusive = changes.keepingLength(
+      from: start, to: format.date(from: "2026-03-02")!, isAllDay: true, calendar: format.calendar)
+
+    #expect(inclusive.endDate == format.date(from: "2026-03-29")! - 1)
+    #expect(exclusive.endDate == format.date(from: "2026-03-29"))
+  }
+
+  @Test("Changes that give an end, or no start, are left alone")
+  func explicitEndIsKept() {
+    let changes = [CalendarEventChanges(startDate: start, endDate: start + 60), CalendarEventChanges(title: "New")]
+    for change in changes {
+      #expect(change.keepingLength(from: start, to: start + 900, isAllDay: false) == change)
+    }
+  }
+
   @Test("Mutations of unknown items fail before confirmation")
   func unknownItemsAreNotConfirmed() async throws {
     let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
