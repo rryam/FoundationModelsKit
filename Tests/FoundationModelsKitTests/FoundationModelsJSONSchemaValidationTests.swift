@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import FoundationModelsKit
 
@@ -103,6 +104,25 @@ struct JSONSchemaValidationTests {
     ) {
       try schema.validate()
     }
+  }
+
+  @Test(
+    "Orders and bounds that cannot be honored are rejected",
+    arguments: [
+      (#"{"properties":{"a":{},"b":{}},"x-order":["a"]}"#, #"$["x-order"]"#),
+      (#"{"properties":{"a":{},"b":{}},"x-order":["a","a"]}"#, #"$["x-order"]"#),
+      (#"{"type":"string","x-order":["a"]}"#, #"$["x-order"]"#),
+      (#"{"type":"integer","minimum":1.5}"#, "$.minimum"),
+      (#"{"type":"integer","maximum":9223372036854775807}"#, "$.maximum"),
+      (#"{"type":"number","minimum":2,"maximum":1}"#, "$.maximum"),
+      (#"{"type":"string","minimum":2}"#, "$.minimum")
+    ]
+  )
+  func orderAndBoundsAreValidated(json: String, path: String) throws {
+    let schema = try JSONDecoder().decode(FoundationModelsJSONSchema.self, from: Data(json.utf8))
+
+    let error = #expect(throws: FoundationModelsJSONSchemaError.self) { try schema.validate() }
+    #expect(error?.path == path)
   }
 
   @Test("Supported types can be inferred from structural keywords")
