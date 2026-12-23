@@ -69,6 +69,42 @@ struct HealthQueryTests {
     #expect(shortDay.dayCount == 3)
   }
 
+  @Test("Days that have not happened yet are not counted")
+  func futureDaysAreNotCounted() throws {
+    let now = date("2026-12-23 15:30:00")
+    let month = try HealthDateRange(
+      startDate: "2026-12-01", endDate: "2026-12-31", now: now, format: format)
+    let past = try HealthDateRange(
+      startDate: "2026-12-01", endDate: "2026-12-22", now: now, format: format)
+
+    #expect(month.dayCount == 23)
+    #expect(month.lastDay == date("2026-12-23 00:00:00"))
+    #expect(month.end == now)
+    #expect(month.partialDayNote.contains("part of a day"))
+    #expect(past.partialDayNote.isEmpty)
+    #expect(throws: HealthError.futureDateRange) {
+      try HealthDateRange(startDate: "2026-12-24", endDate: nil, now: now, format: format)
+    }
+  }
+
+  @Test("Workout totals cover every workout while the list stays short")
+  func workoutTotalsCoverEverything() {
+    let start = date("2026-12-23 10:00:00")
+    let summary = WorkoutSummary(
+      workouts: (0..<45).map {
+        .init(
+          activity: "Running", startDate: start - Double($0) * 86_400, duration: 1_800,
+          calories: 100, meters: 5_000)
+      })
+    let list = summary.list(format: format)
+
+    #expect(summary.totalDuration == 45 * 1_800)
+    #expect(summary.totalCalories == 4_500)
+    #expect(summary.message == "Found 45 workout(s), listing the latest 20")
+    #expect(list.contains("20. Running") && !list.contains("21. Running"))
+    #expect(list.hasPrefix("1. Running\n   Date: 2026-12-23 10:00:00"))
+  }
+
   @Test("Time in bed and awake is not sleep")
   func countsOnlyAsleepStages() {
     let summary = summarize([
@@ -141,6 +177,20 @@ struct HealthQueryTests {
     ])
 
     #expect(summary.nights == [night("2026-12-23", hours: 8)])
+  }
+
+  @Test("Dozes with short breaks do not add up to one endless sleep")
+  func chainOfDozes() {
+    let start = date("2026-12-21 22:00:00")
+    let dozes = (0..<16).map { index in
+      let from = start + Double(index) * 3 * 3_600
+      return SleepSample(
+        value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+        interval: DateInterval(start: from, duration: 2 * 3_600))
+    }
+    let summary = summarize(dozes)
+
+    #expect(summary.nights == [night("2026-12-23", hours: 16), night("2026-12-22", hours: 16)])
   }
 
   @Test("A nap joins the total of its day")
