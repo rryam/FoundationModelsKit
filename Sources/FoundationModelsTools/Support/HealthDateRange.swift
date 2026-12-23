@@ -3,10 +3,17 @@ import Foundation
 /// The whole days a health query covers, with both the first and the last day included.
 struct HealthDateRange: Equatable, Sendable {
   let firstDay: Date
+  /// The requested last day, or today when that is earlier.
   let lastDay: Date
   /// The exclusive end of the query: the end of `lastDay`, or now when that is still ahead.
   let end: Date
   let dayCount: Int
+  let endsToday: Bool
+
+  /// A sentence for results whose last day is not over, or nothing.
+  var partialDayNote: String {
+    endsToday ? " Today is only part of a day so far." : ""
+  }
 
   /// Resolves model-supplied days, defaulting to the seven days that end on `endDate` or today.
   init(
@@ -16,15 +23,21 @@ struct HealthDateRange: Equatable, Sendable {
     format: ToolDateFormat = ToolDateFormat()
   ) throws {
     let calendar = format.calendar
-    lastDay = try Self.day(endDate, format: format) ?? calendar.startOfDay(for: now)
+    let today = calendar.startOfDay(for: now)
+    let requestedLastDay = try Self.day(endDate, format: format) ?? today
     firstDay = try Self.day(startDate, format: format)
-      ?? Self.day(lastDay, offsetBy: -6, calendar: calendar)
-    guard firstDay <= lastDay else {
+      ?? Self.day(requestedLastDay, offsetBy: -6, calendar: calendar)
+    guard firstDay <= today else {
+      throw HealthError.futureDateRange
+    }
+    guard firstDay <= requestedLastDay else {
       throw HealthError.invalidDateRange
     }
 
+    lastDay = min(requestedLastDay, today)
+    endsToday = lastDay == today
     let endOfLastDay = Self.day(lastDay, offsetBy: 1, calendar: calendar)
-    end = min(endOfLastDay, max(now, firstDay))
+    end = min(endOfLastDay, now)
     dayCount = Int((lastDay.timeIntervalSince(firstDay) / 86_400).rounded()) + 1
   }
 

@@ -161,6 +161,8 @@ public actor InMemoryCalendarService: CalendarReading, CalendarMutating {
     mutationCalls += 1
     try throwFailureIfNeeded()
     guard let existing = records[id] else { return nil }
+    let changes = changes.keepingLength(
+      from: existing.startDate, to: existing.endDate, isAllDay: existing.isAllDay)
     let record = CalendarEventRecord(
       id: existing.id,
       title: changes.title ?? existing.title,

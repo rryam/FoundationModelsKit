@@ -18,6 +18,36 @@ struct ToolDateFormatTests {
     #expect(newYork.date(from: "2026-03-08 02:30:00").map(newYork.string) == "2026-03-08 03:00:00")
   }
 
+  @Test("Every time skipped in any time zone from 2024 to 2030 moves to the moment after the gap")
+  func skippedTimesInEveryZone() throws {
+    let utc = ToolDateFormat(timeZone: .gmt)
+    let formatter = utc.formatter("yyyy-MM-dd HH:mm:ss")
+    let start = try #require(utc.date(from: "2024-01-01"))
+    let end = try #require(utc.date(from: "2031-01-01"))
+    var wrong: [String] = []
+    var checked = 0
+
+    for zone in TimeZone.knownTimeZoneIdentifiers.compactMap(TimeZone.init(identifier:)) {
+      let format = ToolDateFormat(timeZone: zone)
+      var transition = zone.nextDaylightSavingTimeTransition(after: start)
+      while let moment = transition, moment < end {
+        let offsetBefore = zone.secondsFromGMT(for: moment - 1)
+        let gap = zone.secondsFromGMT(for: moment) - offsetBefore
+        for skipped in gap > 0 ? [0, gap / 2, gap - 1] : [] {
+          let text = formatter.string(from: moment + TimeInterval(offsetBefore + skipped))
+          checked += 1
+          if format.date(from: text) != moment {
+            wrong.append("\(zone.identifier) \(text)")
+          }
+        }
+        transition = zone.nextDaylightSavingTimeTransition(after: moment)
+      }
+    }
+
+    #expect(checked > 1_000)
+    #expect(wrong.isEmpty, "\(wrong.count) of \(checked), such as \(wrong.prefix(3))")
+  }
+
   @Test(
     "Impossible or incomplete dates are rejected",
     arguments: ["2026-02-30", "2026-13-01", "2026-12-24 24:00", "2026-12-24 10:60", "26-12-24", "tomorrow"]
