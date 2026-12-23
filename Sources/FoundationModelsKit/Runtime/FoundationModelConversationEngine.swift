@@ -37,6 +37,8 @@ public final class FoundationModelConversationEngine {
     /// Changes when the conversation is reset or a message is stopped, which ends messages still being sent.
     private var sessionResetID = UUID()
     private var conversationID = UUID()
+    /// The recovery that `isSummarizing` stands for. A newer message can take it over.
+    private var summarizingOwner: UUID?
     #if DEBUG
     var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
     var summaryContextSizeOverride: Int?
@@ -308,6 +310,7 @@ private extension FoundationModelConversationEngine {
     func stopActiveMessage() {
         sessionResetID = UUID()
         isSummarizing = false
+        summarizingOwner = nil
         isApplyingWindow = false
         cancelActiveTask?()
         cancelActiveTask = nil
@@ -646,11 +649,13 @@ private extension FoundationModelConversationEngine {
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
         try checkNotReset(since: resetID)
+        let owner = UUID()
+        summarizingOwner = owner
         isSummarizing = true
         notifyStateChange()
 
         defer {
-            if sessionResetID == resetID, isSummarizing {
+            if sessionResetID == resetID, summarizingOwner == owner, isSummarizing {
                 isSummarizing = false
                 notifyStateChange()
             }
@@ -696,7 +701,7 @@ private extension FoundationModelConversationEngine {
 
         let conversation = conversationID
         let answer = try await finishTurn(with: response, resetID: resetID)
-        if sessionResetID == resetID {
+        if sessionResetID == resetID, summarizingOwner == owner {
             isSummarizing = false
             notifyStateChange()
         }

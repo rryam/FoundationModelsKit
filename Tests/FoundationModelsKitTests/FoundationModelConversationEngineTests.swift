@@ -154,6 +154,50 @@ struct FoundationModelConversationEngineTests {
     #expect(prompts == ["Old question", "New question"])
   }
 
+  @Test("A replaced summary clears the indicator only when no newer one runs", arguments: [true, false])
+  func replacedSummaryKeepsIndicator(secondSummarizes: Bool) async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(2)))
+    var summaries: [CheckedContinuation<Void, Never>] = []
+    let (started, continuation) = AsyncStream.makeStream(of: Void.self)
+    var events = started.makeAsyncIterator()
+    engine.conversationSummaryOverride = { _ in
+      await withCheckedContinuation {
+        summaries.append($0)
+        continuation.yield()
+      }
+      return FoundationModelConversationSummary(summary: "Summary", keyTopics: [], userPreferences: [])
+    }
+    var overflows = secondSummarizes ? 2 : 1
+    engine.responseOverride = { _, _ in
+      if overflows > 0 {
+        overflows -= 1
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "Reply"
+    }
+
+    let first = Task { @MainActor in try await engine.sendMessage("First") }
+    await events.next()
+    let second = Task { @MainActor in try await engine.sendMessage("Second") }
+    if secondSummarizes {
+      await events.next()
+    } else {
+      #expect(try await second.value == "Reply")
+      #expect(engine.isSummarizing)
+    }
+
+    summaries[0].resume()
+    await #expect(throws: CancellationError.self) { try await first.value }
+    #expect(engine.isSummarizing == secondSummarizes)
+
+    if secondSummarizes {
+      summaries[1].resume()
+      #expect(try await second.value == "Reply")
+    }
+    #expect(!engine.isSummarizing)
+  }
+
   @Test("Stopping during the final token count still returns the finished reply", arguments: [false, true])
   func stopDuringFinalTokenCount(afterRecovery: Bool) async throws {
     let engine = makeEngine()
