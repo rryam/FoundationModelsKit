@@ -173,8 +173,26 @@ struct TokenEstimationAccuracyTests {
   func unicodeCharactersHandled() {
     let text = "你好, world! 👋" // This string contains CJK characters and emoji.
     let tokens = estimateTokens(from: text)
-    // The string has 12 characters (grapheme clusters). Expected tokens: ceil(12 / 4.75) = 3
-    #expect(tokens >= 2 && tokens <= 4)
+    // Apple's tokenizer counts 5.
+    #expect(tokens >= 4 && tokens <= 7)
+  }
+
+  @Test("Estimates track Apple's tokenizer", arguments: [
+    // Counts measured with SystemLanguageModel.tokenCount(for:), without the prompt's own 9 tokens.
+    ("The harbour town kept its records in a small stone office near the pier.", 370.0 / 1750),
+    ("港町の記録は桟橋の近くの小さな石造りの事務所に保管され、書記が名前を書き写していた。", 450.0 / 680),
+    ("港口小镇的记录保存在码头附近一间小石屋办公室里，书记员在那里抄写名字。", 420.0 / 530),
+    ("항구 마을은 부두 근처의 작은 석조 사무실에 기록을 보관했고", 430.0 / 710),
+    ("Портовый город хранил свои записи в маленькой каменной конторе у причала", 360.0 / 1340),
+    ("בחורף חזרו הסירות מוקדם. עיר הנמל שמרה את רשומותיה במשרד אבן קטן", 480.0 / 990),
+    (#"{"id":4821,"ok":true,"xy":[1,2,3],"name":"Ada","tags":["a","b"],"score":0.75},"#, 361.0 / 780)
+  ])
+  func estimatesTrackTokenizer(sample: String, tokensPerCharacter: Double) {
+    let measured = Double(sample.count) * tokensPerCharacter
+    let estimate = Double(estimateTokens(from: sample))
+
+    #expect(estimate >= measured * 0.75)
+    #expect(estimate <= measured * 1.4)
   }
 
   @Test("Newlines are handled")
