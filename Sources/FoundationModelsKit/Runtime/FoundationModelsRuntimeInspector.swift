@@ -101,11 +101,11 @@ public struct FoundationModelsRuntimeInspector: FoundationModelRuntimeInspecting
 
         let authorizationReason: FoundationModelRuntimeUnavailableReason
         switch status.authorization {
-        case .granted:
+        case .granted, .unknown:
             return nil
         case .missing:
             authorizationReason = .missingEntitlement
-        case .unknown, .notRequired:
+        case .notRequired:
             authorizationReason = .unknown
         }
 
