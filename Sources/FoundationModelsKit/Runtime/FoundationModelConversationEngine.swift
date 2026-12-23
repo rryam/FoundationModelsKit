@@ -29,12 +29,14 @@ public final class FoundationModelConversationEngine {
     private var configuration: FoundationModelConversationConfiguration
     private var model: SystemLanguageModel
     private var sessionInstructions: String
+    private var recoveredSummary: FoundationModelConversationSummary?
     private let adapterURL: URL?
     private var activeStreamingTask: Task<String, Error>?
     private var activeResponseID: UUID?
     private var sessionResetID = UUID()
     #if DEBUG
-    var conversationSummaryOverride: (() async throws -> FoundationModelConversationSummary)?
+    var conversationSummaryOverride: ((String) async throws -> FoundationModelConversationSummary)?
+    var summaryContextSizeOverride: Int?
     var responseOverride: ((String, FoundationModelGenerationOptions?) async throws -> String)?
     #endif
 
@@ -115,6 +117,7 @@ public final class FoundationModelConversationEngine {
         if let baseInstructions {
             configuration.baseInstructions = baseInstructions
             sessionInstructions = baseInstructions
+            recoveredSummary = nil
         }
         if let modelRuntime, adapterURL == nil {
             configuration.modelRuntime = FoundationModelSessionFactory.resolvedRuntime(modelRuntime)
@@ -148,6 +151,7 @@ public final class FoundationModelConversationEngine {
     /// message still being sent throws `CancellationError`.
     public func clear() {
         sessionInstructions = configuration.baseInstructions
+        recoveredSummary = nil
         resetSession()
     }
     public func cancelActiveResponse() {
@@ -163,6 +167,7 @@ public final class FoundationModelConversationEngine {
             continuationNote: configuration.continuationNote
         )
         sessionInstructions = contextInstructions
+        recoveredSummary = summary
 
         session = FoundationModelSessionFactory.makeSession(
             runtime: configuration.modelRuntime,
@@ -325,16 +330,19 @@ private extension FoundationModelConversationEngine {
         isApplyingWindow = true
         notifyStateChange()
 
+        let currentEntries = Array(slidingWindowTranscript(from: Array(session.transcript)))
         let windowEntries = await slidingWindowEntries(from: session.transcript)
         try checkNotReset(since: resetID)
 
-        session = LanguageModelSession(
-            model: model,
-            transcript: slidingWindowTranscript(from: windowEntries)
-        )
-        sessionCount += 1
-        await updateTokenCount(usageSource: .context)
-        try checkNotReset(since: resetID)
+        if windowEntries.count < currentEntries.count {
+            session = LanguageModelSession(
+                model: model,
+                transcript: slidingWindowTranscript(from: windowEntries)
+            )
+            sessionCount += 1
+            await updateTokenCount(usageSource: .context)
+            try checkNotReset(since: resetID)
+        }
 
         isApplyingWindow = false
         notifyStateChange()
@@ -582,17 +590,15 @@ private extension FoundationModelConversationEngine {
         }
         try checkNotReset(since: resetID)
 
-        guard sessionResetID == resetID else { throw CancellationError() }
         do {
-            let summary = try await generateConversationSummary()
-            guard sessionResetID == resetID else { throw CancellationError() }
+            let summary = try await generateConversationSummary(resetID: resetID)
             applyRecoveredConversationSummary(summary)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            guard sessionResetID == resetID else { throw CancellationError() }
+            try checkNotReset(since: resetID)
             createFreshSessionAfterOverflow()
-            guard sessionResetID == resetID else { throw CancellationError() }
+            try checkNotReset(since: resetID)
 
             if let overflowResetMessage = trimmedOverflowResetMessage() {
                 onPartialResponse?(overflowResetMessage)
@@ -602,7 +608,7 @@ private extension FoundationModelConversationEngine {
             throw error
         }
 
-        guard sessionResetID == resetID else { throw CancellationError() }
+        try checkNotReset(since: resetID)
         let response: String
         switch responseMode {
         case .streaming:
@@ -625,10 +631,86 @@ private extension FoundationModelConversationEngine {
         return response
     }
 
-    func generateConversationSummary() async throws -> FoundationModelConversationSummary {
+    func generateConversationSummary(resetID: UUID) async throws -> FoundationModelConversationSummary {
+        let entries = Array(session.transcript).filter { entry in
+            if case .instructions = entry { return false }
+            return true
+        }
+        var summary = recoveredSummary
+        var parts = await summaryParts(of: entries.isEmpty ? [""] : entries.map(conversationText))
+        try checkNotReset(since: resetID)
+
+        var remainingSplits = parts.count + 3
+        while let part = parts.first {
+            do {
+                summary = try await summarize(part, continuing: summary)
+                parts.removeFirst()
+            } catch where FoundationModelErrorProjection.isContextOverflow(error)
+                && remainingSplits > 0
+                && part.count > minimumSummaryPartLength {
+                remainingSplits -= 1
+                let middle = part.index(part.startIndex, offsetBy: part.count / 2)
+                parts.replaceSubrange(0...0, with: [String(part[..<middle]), String(part[middle...])])
+            }
+            try checkNotReset(since: resetID)
+        }
+
+        guard let summary else { throw CancellationError() }
+        return summary
+    }
+
+    func conversationText(for entry: Transcript.Entry) -> String {
+        FoundationModelConversationContextBuilder.conversationText(
+            from: Transcript(entries: [entry]),
+            userLabel: configuration.conversationUserLabel,
+            assistantLabel: configuration.conversationAssistantLabel
+        )
+    }
+
+    var minimumSummaryPartLength: Int { 1_000 }
+
+    /// The model reports a size of 0 when it isn't available on this device.
+    var summaryContextSize: Int {
+        #if DEBUG
+        if let summaryContextSizeOverride { return summaryContextSizeOverride }
+        #endif
+        return model.contextSize
+    }
+
+    /// Splits conversation text into parts that usually leave room for the instructions and the summary.
+    /// A part that still overflows is halved when it is summarized.
+    func summaryParts(of texts: [String]) async -> [String] {
+        let texts = texts.filter { !$0.isEmpty }
+        let joined = texts.joined(separator: "\n\n")
+        let contextSize = max(summaryContextSize, 4_096)
+        let budget = contextSize - min(contextSize / 2, 2_048)
+        let tokenCount = await model.tokenUsage(for: Prompt(joined), estimatedFrom: joined).totalTokenCount
+        guard tokenCount > budget, joined.count > minimumSummaryPartLength else { return [joined] }
+
+        let halves: ([String], [String])
+        if texts.count > 1 {
+            let middle = texts.count / 2
+            halves = (Array(texts[..<middle]), Array(texts[middle...]))
+        } else {
+            let middle = joined.index(joined.startIndex, offsetBy: joined.count / 2)
+            halves = ([String(joined[..<middle])], [String(joined[middle...])])
+        }
+        return await summaryParts(of: halves.0) + summaryParts(of: halves.1)
+    }
+
+    func summarize(
+        _ conversationText: String,
+        continuing earlierSummary: FoundationModelConversationSummary?
+    ) async throws -> FoundationModelConversationSummary {
+        try Task.checkCancellation()
+        let earlierContext = earlierSummary.map(FoundationModelConversationContextBuilder.summaryText)
+        let summaryPrompt = [configuration.summaryPromptPreamble, earlierContext, conversationText]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
+
         #if DEBUG
         if let conversationSummaryOverride {
-            return try await conversationSummaryOverride()
+            return try await conversationSummaryOverride(summaryPrompt)
         }
         #endif
 
@@ -638,28 +720,15 @@ private extension FoundationModelConversationEngine {
             tools: [],
             instructions: configuration.summaryInstructions
         )
-
-        let conversationText = FoundationModelConversationContextBuilder.conversationText(
-            from: session.transcript,
-            userLabel: configuration.conversationUserLabel,
-            assistantLabel: configuration.conversationAssistantLabel
-        )
-        let summaryPrompt = """
-        \(configuration.summaryPromptPreamble)
-
-        \(conversationText)
-        """
-
-        let summaryResponse = try await summarySession.respond(
+        return try await summarySession.respond(
             to: Prompt(summaryPrompt),
             generating: FoundationModelConversationSummary.self
-        )
-
-        return summaryResponse.content
+        ).content
     }
 
     func createFreshSessionAfterOverflow() {
         sessionInstructions = configuration.baseInstructions
+        recoveredSummary = nil
         session = FoundationModelSessionFactory.makeSession(
             runtime: configuration.modelRuntime,
             model: model,
