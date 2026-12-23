@@ -47,7 +47,8 @@ private let safetyBufferMultiplier = 0.25
 /// System overhead in tokens for context window calculations
 private let systemOverheadTokens = 100
 
-// Fixed costs, measured as differences in `SystemLanguageModel.tokenCount(for:)` within one transcript.
+// Fixed costs, measured on macOS 27.3 as differences in `SystemLanguageModel.tokenCount(for:)`
+// within one transcript, and checked against 20 transcripts. Two older values are not measured.
 
 /// Added once by an instructions entry
 private let instructionsOverheadTokens = 47
@@ -58,16 +59,16 @@ private let entryOverheadTokens = 5
 /// Added by every call in a tool calls entry
 private let toolCallOverheadTokens = 8
 
-/// Tool definition framing overhead in tokens
+/// Tool definition framing overhead in tokens (not measured)
 private let toolDefinitionOverheadTokens = 8
 
 /// Tool output overhead in tokens
 private let toolOutputOverheadTokens = 14
 
-/// Reasoning overhead in tokens
+/// Reasoning overhead in tokens (not measured)
 private let reasoningOverheadTokens = 3
 
-/// Apple counts a schema at about three quarters of the estimate for its JSON.
+/// Apple counts a schema at about three quarters of the estimate for its JSON, fitted on seven schemas.
 private let schemaTokenRatio = 0.75
 
 // MARK: - Token Counting Extensions
@@ -305,7 +306,7 @@ extension Transcript {
 
     var tokenCount = instructionTokens
     var keptEntryCount = 0
-    let conversation = filter { !$0.isInstruction }
+    let conversation: [Transcript.Entry] = filter { !$0.isInstruction }
 
     // Iterate backwards through non-instructions and count what fits in the remaining budget.
     for entry in conversation.reversed() {

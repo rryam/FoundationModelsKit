@@ -72,7 +72,7 @@ public extension Transcript {
     using model: SystemLanguageModel = .default
   ) async -> [Transcript.Entry] {
     let instructions = first(where: \.isFoundationModelsKitInstruction)
-    let conversation = filter { !$0.isFoundationModelsKitInstruction }
+    let conversation: [Transcript.Entry] = filter { !$0.isFoundationModelsKitInstruction }
 
     #if compiler(>=6.3)
     if #available(iOS 26.4, macOS 26.4, visionOS 26.4, *),

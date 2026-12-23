@@ -147,8 +147,13 @@ struct TokenCountingTests {
     let transcript = try sample.transcript()
     let ratio = Double(transcript.estimatedTokenCount) / Double(appleCount)
 
-    #expect(ratio > 0.9 && ratio < 1.3)
-    #expect(transcript.safeEstimatedTokenCount >= appleCount)
+    let hint: Comment = """
+      If only twoTools and structuredTurns fail, Apple probably encodes transcript entries \
+      differently on this OS, so estimatedSchemaTokenCount no longer finds the schemas. \
+      The encoding was only checked on macOS 27.3.
+      """
+    #expect(ratio > 0.9 && ratio < 1.3, hint)
+    #expect(transcript.safeEstimatedTokenCount >= appleCount, hint)
   }
 
   #if canImport(FoundationModels, _version: 2.1.14)
