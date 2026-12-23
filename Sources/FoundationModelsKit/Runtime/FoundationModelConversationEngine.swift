@@ -162,10 +162,11 @@ public final class FoundationModelConversationEngine {
     }
     /// Stops the message being sent, also while the conversation is being trimmed or summarized.
     /// The message throws `CancellationError`, and its answer isn't delivered later. A reply that is
-    /// already complete stays in the conversation and is still returned, except that a stop at the very
-    /// moment it completes can make the call throw. After a finished summary the conversation stays summarized
-    /// and the stopped message isn't in it, so send that message again. Stopping a running request
-    /// replaces `session` with a new one that holds the conversation up to the stopped message.
+    /// already complete is still returned. A stop at the very moment it completes can also throw. The
+    /// reply is then either gone or already in the conversation, so check `session.transcript`.
+    /// After a finished summary the conversation stays summarized and the stopped message isn't in it,
+    /// so send that message again. Stopping a running request replaces `session` with a new one that
+    /// holds the conversation up to the stopped message.
     public func cancelActiveResponse() {
         let wasPreparing = isSummarizing || isApplyingWindow
         stopActiveMessage()
