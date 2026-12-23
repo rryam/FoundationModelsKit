@@ -186,6 +186,8 @@ let estimate = transcript.safeEstimatedTokenCount
 let trimmed = transcript.entriesWithinTokenBudget(4_096)
 ```
 
+`safeEstimatedTokenCount` stays above Apple's count for ordinary text, tools, schemas and images. Long runs of Tamil digits, Base64, rare Chinese characters or UUIDs can still exceed it.
+
 FoundationModelsKit also normalizes model-reported usage through `ModelTokenUsage`, including cached input tokens and reasoning output tokens where the framework exposes them.
 
 ### Conversation Engine
