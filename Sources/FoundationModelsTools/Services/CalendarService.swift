@@ -31,8 +31,35 @@ public struct CalendarEventRecord: Codable, Hashable, Sendable {
     notes: String? = nil,
     isAllDay: Bool = false,
     url: URL? = nil,
+    hasAlarms: Bool = false
+  ) {
+    self.init(
+      id: id,
+      title: title,
+      startDate: startDate,
+      endDate: endDate,
+      location: location,
+      calendarTitle: calendarTitle,
+      notes: notes,
+      isAllDay: isAllDay,
+      url: url,
+      hasAlarms: hasAlarms,
+      occurrenceDate: nil
+    )
+  }
+
+  public init(
+    id: String,
+    title: String,
+    startDate: Date,
+    endDate: Date,
+    location: String? = nil,
+    calendarTitle: String,
+    notes: String? = nil,
+    isAllDay: Bool = false,
+    url: URL? = nil,
     hasAlarms: Bool = false,
-    occurrenceDate: Date? = nil
+    occurrenceDate: Date?
   ) {
     self.id = id
     self.title = title
