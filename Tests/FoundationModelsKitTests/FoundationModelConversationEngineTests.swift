@@ -340,12 +340,12 @@ struct FoundationModelConversationEngineTests {
   @Test("Trimming a tool chat uses Apple's count", .enabled(if: SystemLanguageModel.default.isAvailable))
   @available(iOS 26.4, macOS 26.4, visionOS 26.4, *)
   func trimmingToolChatUsesExactCount() async throws {
-    let turn = try makeToolTurn()
-    let turnCount = 12
-    let transcript = Transcript(entries: Array(repeating: turn, count: turnCount).flatMap { $0 })
+    let turns = try (0..<12).map(makeToolTurn)
+    let entriesPerTurn = turns[0].count
+    let transcript = Transcript(entries: turns.flatMap { $0 })
     var turnTokens: [Int] = []
-    for count in 1...turnCount {
-      let entries = Array(transcript.suffix(count * turn.count))
+    for count in 1...turns.count {
+      let entries = Array(transcript.suffix(count * entriesPerTurn))
       turnTokens.append(try await SystemLanguageModel.default.tokenCount(for: entries))
     }
 
@@ -353,7 +353,7 @@ struct FoundationModelConversationEngineTests {
       let contentBudget = foundationModelsKitContentBudget(forSafeBudget: budget)
       let expectedTurns = turnTokens.filter { $0 <= contentBudget }.count
       let window = await transcript.entriesWithinTokenBudget(budget, using: .default)
-      #expect(window.count == expectedTurns * turn.count)
+      #expect(window.count == expectedTurns * entriesPerTurn)
     }
   }
   #endif
@@ -415,10 +415,10 @@ struct FoundationModelConversationEngineTests {
     )
   }
 
-  private func makeToolTurn() throws -> [Transcript.Entry] {
+  private func makeToolTurn(_ turn: Int) throws -> [Transcript.Entry] {
     let calls = try (0..<3).map { index in
       Transcript.ToolCall(
-        id: "call-\(index)",
+        id: "call-\(turn)-\(index)",
         toolName: "lookup",
         arguments: try GeneratedContent(json: "{\"query\":\"item \(index)\"}")
       )
