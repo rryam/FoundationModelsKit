@@ -634,11 +634,17 @@ private extension FoundationModelConversationEngine {
             return true
         }
         var summary = recoveredSummary
-        let parts = await summaryParts(of: entries.isEmpty ? [""] : entries.map(conversationText))
+        var parts = await summaryParts(of: entries.isEmpty ? [""] : entries.map(conversationText))
         try checkNotReset(since: resetID)
 
-        for part in parts {
-            summary = try await summarize(part, continuing: summary)
+        while let part = parts.first {
+            do {
+                summary = try await summarize(part, continuing: summary)
+                parts.removeFirst()
+            } catch where FoundationModelErrorProjection.isContextOverflow(error) && part.count > 1_000 {
+                let middle = part.index(part.startIndex, offsetBy: part.count / 2)
+                parts.replaceSubrange(0...0, with: [String(part[..<middle]), String(part[middle...])])
+            }
             try checkNotReset(since: resetID)
         }
 
@@ -654,7 +660,8 @@ private extension FoundationModelConversationEngine {
         )
     }
 
-    /// Splits conversation text into parts that each leave room for the summary itself.
+    /// Splits conversation text into parts that usually leave room for the instructions and the summary.
+    /// A part that still overflows is halved when it is summarized.
     func summaryParts(of texts: [String]) async -> [String] {
         let texts = texts.filter { !$0.isEmpty }
         let joined = texts.joined(separator: "\n\n")

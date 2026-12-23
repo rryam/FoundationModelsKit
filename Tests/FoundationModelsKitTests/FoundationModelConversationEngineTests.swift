@@ -101,6 +101,33 @@ struct FoundationModelConversationEngineTests {
     #expect(engine.currentSessionInstructions.contains("part \(summaryPrompts.count)"))
   }
 
+  @Test("A summary request that overflows is split and tried again")
+  func recoverySplitsOverflowingSummary() async throws {
+    let engine = makeEngine()
+    engine.session = LanguageModelSession(model: .default, transcript: Transcript(entries: makeTurns(60)))
+    var summarized = ""
+    var responseCount = 0
+    engine.conversationSummaryOverride = { prompt in
+      guard prompt.count < 3_000 else {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      summarized += prompt
+      return FoundationModelConversationSummary(summary: "part", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { _, _ in
+      responseCount += 1
+      if responseCount == 1 {
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+      }
+      return "ok"
+    }
+
+    #expect(try await engine.sendMessage("Continue") == "ok")
+
+    #expect(summarized.contains("SECRET 0:"))
+    #expect(summarized.contains("SECRET 59:"))
+  }
+
   @Test("A second recovery passes the earlier summary to the summarizer")
   func secondRecoveryKeepsEarlierSummary() async throws {
     let engine = makeEngine()
