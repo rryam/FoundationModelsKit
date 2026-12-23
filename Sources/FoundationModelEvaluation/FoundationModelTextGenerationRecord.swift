@@ -6,14 +6,18 @@ public struct FoundationModelTextGenerationRecord: Codable, Equatable, Sendable 
     public let sequence: Int
     public let request: FoundationModelTextGenerationRequest
     public let outcome: FoundationModelRecordedGenerationOutcome
+    /// The provider that answered, or nil for Apple's system model and for older recordings.
+    public let providerIdentifier: String?
 
     public init(
         sequence: Int,
         request: FoundationModelTextGenerationRequest,
-        outcome: FoundationModelRecordedGenerationOutcome
+        outcome: FoundationModelRecordedGenerationOutcome,
+        providerIdentifier: String? = nil
     ) {
         self.sequence = max(0, sequence)
         self.request = request
         self.outcome = outcome
+        self.providerIdentifier = providerIdentifier
     }
 }
