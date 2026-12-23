@@ -44,6 +44,28 @@ enum FoundationModelSessionFactory {
         )
     }
 
+    /// Continues a conversation. The instructions come from the transcript.
+    static func makeSession(
+        runtime: FoundationModelRuntime,
+        model: SystemLanguageModel,
+        tools: [any Tool],
+        transcript: Transcript
+    ) -> LanguageModelSession {
+        #if compiler(>=6.4)
+        if resolvedRuntime(runtime) == .privateCloudCompute {
+            if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+                return LanguageModelSession(
+                    model: PrivateCloudComputeLanguageModel(),
+                    tools: tools,
+                    transcript: transcript
+                )
+            }
+        }
+        #endif
+
+        return LanguageModelSession(model: model, tools: tools, transcript: transcript)
+    }
+
     private static func makeOnDeviceSession(
         model: SystemLanguageModel,
         tools: [any Tool],
