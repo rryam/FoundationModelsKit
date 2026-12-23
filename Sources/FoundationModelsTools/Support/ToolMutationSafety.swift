@@ -246,7 +246,7 @@ public struct ToolMutationExecutor: Sendable {
     }
   }
 
-  private func failure(
+  func failure(
     request: ToolMutationRequest,
     message: String,
     commitState: ToolMutationCommitState
