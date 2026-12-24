@@ -27,6 +27,7 @@ struct ToolDateFormatTests {
       // Today is a Thursday, and it is 10:00.
       ("Thursday 15:00", "2026-12-24 15:00"), ("Thursday 09:00", "2026-12-31 09:00"),
       ("next Thursday 15:00", "2026-12-31 15:00"), ("last Thursday 15:00", "2026-12-17 15:00"),
+      ("day after tomorrow 15:00", "2026-12-26 15:00"),
       ("day 2 15:00", "2027-01-02 15:00"), ("day 24 15:00", "2026-12-24 15:00"),
       ("January 15 15:00", "2027-01-15 15:00"),
       ("January 15, 2027 15:00", "2027-01-15 15:00"), ("1 December 2026 at 15:00", "2026-12-01 15:00"),
@@ -81,14 +82,40 @@ struct ToolDateFormatTests {
     #expect(try first.value(String.self, forProperty: "message").contains("before today"))
     #expect(await confirmer.requests().isEmpty)
 
+    let otherTool = CalendarMutationTool(service: service, confirmation: confirmer)
+    let other = try await otherTool.call(arguments: arguments)
+    #expect(try other.value(String.self, forProperty: "status") == "failed")
+
     let second = try await tool.call(arguments: arguments)
     #expect(try second.value(String.self, forProperty: "status") == "success")
+  }
+
+  @Test(
+    "A date that cannot be read is handed back with the forms that can",
+    arguments: ["Tuesday in two weeks 09:00", "in two weeks 09:00", "Friday 3 PM", "tomorrow 7:00 PM", "2nd 09:00"])
+  func unreadableDateIsHandedBack(text: String) async throws {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve, .approve])
+    let calendar = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
+    let reminders = RemindersMutationTool(service: InMemoryRemindersService(), confirmation: confirmer)
+
+    let answers = [
+      try await calendar.call(arguments: .init(action: "create", title: "Dentist", startDate: text)),
+      try await calendar.call(
+        arguments: .init(action: "create", title: "Dentist", startDate: "tomorrow 15:00", endDate: text)),
+      try await reminders.call(arguments: .init(action: "create", title: "Milk", dueDate: text))
+    ]
+    for answer in answers {
+      #expect(try answer.value(String.self, forProperty: "status") == "failed")
+      #expect(try answer.value(String.self, forProperty: "message").contains("'tomorrow 15:00'"))
+    }
+    #expect(await confirmer.requests().isEmpty)
   }
 
   @Test(
     "An end that is only a time is on the day of the start, or after midnight",
     arguments: [
       ("16:30", "2026-12-25 16:30"), ("14:00", "2026-12-25 14:00"), ("00:30", "2026-12-26 00:30"),
+      ("00:00", "2026-12-26 00:00"),
       ("Sunday 16:00", "2026-12-27 16:00")
     ])
   func endTime(text: String, expected: String) throws {
@@ -96,6 +123,8 @@ struct ToolDateFormatTests {
     let now = try #require(format.date(from: "2026-12-24 10:00"))
     let start = format.date(from: "2026-12-25 15:00")
     #expect(try format.endDate(from: text, start: start, relativeTo: now) == format.date(from: expected))
+    let morning = format.date(from: "2026-12-25 09:00")
+    #expect(try format.endDate(from: "00:00", start: morning, relativeTo: now) == format.date(from: "2026-12-26"))
   }
 
   @Test(
@@ -188,9 +217,10 @@ private enum LocaleCheck {
     let expected = Date(timeIntervalSince1970: 1_798_106_400)
     let confirmer = ScriptedToolMutationConfirmer([.approve, .approve, .approve])
     let reminders = RemindersMutationTool(
-      service: InMemoryRemindersService(), confirmation: confirmer)
-    let calendar = CalendarMutationTool(
+      service: InMemoryRemindersService(), confirmation: confirmer, now: { expected })
+    var calendar = CalendarMutationTool(
       service: InMemoryCalendarService(), confirmation: confirmer)
+    calendar.now = { expected }
 
     let reminder = try await reminders.execute(
       arguments: .init(action: "create", title: "Call", dueDate: "2026-12-24 10:00:00"))

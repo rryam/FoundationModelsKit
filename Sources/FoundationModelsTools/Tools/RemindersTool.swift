@@ -100,7 +100,8 @@ public struct RemindersMutationTool: Tool {
 
   @Generable
   public struct Arguments: RuntimeCompatibleGenerable {
-    @Guide(description: "The mutation action: 'create', 'complete', 'update', or 'delete'")
+    @Guide(
+      description: "'create' for a new reminder; 'complete', 'update' or 'delete' only for one that already exists")
     public var action: String
 
     @Guide(description: "Reminder title")
@@ -155,6 +156,7 @@ public struct RemindersMutationTool: Tool {
   private let service: any RemindersMutating
   private let executor: ToolMutationExecutor
   private let now: @Sendable () -> Date
+  private let questionedDates = QuestionedDates()
 
   public init(
     service: any RemindersMutating,
@@ -250,6 +252,9 @@ public struct RemindersMutationTool: Tool {
       execution = try await execute(arguments: arguments)
     } catch let error as ToolMutationOperationError {
       return error.answer
+    } catch let error as RemindersToolError {
+      guard case .invalidDueDate = error else { throw error }
+      return ToolDateFormat().refusal(error.localizedDescription, now: now()).answer
     }
     let reminder = execution.value
     let action = execution.receipt.request.action
@@ -285,7 +290,7 @@ public struct RemindersMutationTool: Tool {
         ReminderDraft(
           title: title,
           notes: arguments.notes,
-          dueDate: try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate, relativeTo: now()),
+          dueDate: try dueDate(from: arguments.dueDate),
           priority: try priority(from: arguments.priority) ?? .none,
           listName: arguments.listName
         )
@@ -303,7 +308,7 @@ public struct RemindersMutationTool: Tool {
       let dueDate =
         clearDueDate
         ? nil
-        : try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate, relativeTo: now())
+        : try dueDate(from: arguments.dueDate)
       return .update(
         id: try reminderID(from: arguments),
         changes: ReminderChanges(
@@ -319,6 +324,15 @@ public struct RemindersMutationTool: Tool {
     default:
       throw RemindersToolError.invalidMutationAction
     }
+  }
+
+  private func dueDate(from value: String?) throws -> Date? {
+    guard let value, value.lowercased() != "none" else { return nil }
+    guard let date = try RemindersToolDateFormatter.date(from: value, relativeTo: now(), questioned: questionedDates)
+    else {
+      throw RemindersToolError.invalidDueDate
+    }
+    return date
   }
 
   private func reminderID(from arguments: Arguments) throws -> String {
@@ -616,7 +630,10 @@ public enum RemindersToolError: Error, LocalizedError, Sendable {
     case .invalidPriority:
       "Invalid priority. Use 'none', 'low', 'medium', or 'high'."
     case .invalidDueDate:
-      "Invalid due date. Use YYYY-MM-DD HH:mm:ss or an ISO 8601 date."
+      """
+      Invalid due date. Use 'YYYY-MM-DD HH:mm', or a day in English with a time, \
+      such as 'tomorrow 15:00' or 'Friday 15:00'.
+      """
     case .noChanges:
       "At least one reminder field is required for an update."
     case .missingTitle:
@@ -630,23 +647,12 @@ public enum RemindersToolError: Error, LocalizedError, Sendable {
 }
 
 private enum RemindersToolDateFormatter {
-  static func optionalDate(from value: String?, relativeTo now: Date) throws -> Date? {
-    guard let value else { return nil }
-    if value.lowercased() == "none" {
-      return nil
-    }
-    guard let date = try date(from: value, relativeTo: now) else {
-      throw RemindersToolError.invalidDueDate
-    }
-    return date
-  }
-
-  static func date(from value: String, relativeTo now: Date) throws -> Date? {
+  static func date(from value: String, relativeTo now: Date, questioned: QuestionedDates) throws -> Date? {
     var text = value
     if let match = value.wholeMatch(of: /(\d{1,2})\/(\d{1,2})\/(\d{4})( .*)?/) {
       text = "\(match.3)-\(match.1)-\(match.2)\(match.4 ?? "")"
     }
-    return try ToolDateFormat().date(from: text, relativeTo: now, questioningPast: true)
+    return try ToolDateFormat().date(from: text, relativeTo: now, questioned: questioned)
       ?? ISO8601DateFormatter().date(from: value)
   }
 

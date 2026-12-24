@@ -41,7 +41,7 @@ struct ToolMutationTargetTests {
     let service = NamedLists()
     let event = try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
       arguments: .init(
-        action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: "default"))
+        action: "create", title: "Dentist", startDate: "2999-01-09 15:00:00", calendarName: "default"))
     let reminder = try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
       arguments: .init(action: "create", title: "Milk", listName: "default"))
 
@@ -61,7 +61,7 @@ struct ToolMutationTargetTests {
     let eventError = await #expect(throws: ToolMutationExecutionError.self) {
       try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
         arguments: .init(
-          action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: name))
+          action: "create", title: "Dentist", startDate: "2999-01-09 15:00:00", calendarName: name))
     }
     let reminderError = await #expect(throws: ToolMutationExecutionError.self) {
       try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
@@ -278,14 +278,31 @@ struct ToolMutationTargetTests {
     #expect(details.last?.contains(.init(label: "Due", value: "Friday, 2026-12-25 18:00:00")) == true)
   }
 
+  @Test(
+    "An update with only a time stays on the day of the event",
+    arguments: [
+      ("", "17:00", 0.0, 2.0), ("", "00:00", 0, 9), ("16:00", "", 1, 2), ("16:00", "18:30", 1, 3.5)
+    ])
+  func timeAlone(newStart: String, newEnd: String, startHours: Double, endHours: Double) async throws {
+    let start = try #require(ToolDateFormat().date(from: "2999-01-09 15:00"))
+    let event = CalendarEventRecord(
+      id: "event", title: "Dentist", startDate: start, endDate: start + 3_600, calendarTitle: "Work")
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).execute(arguments: .init(action: "update", startDate: newStart, endDate: newEnd, eventId: "event"))
+
+    #expect(execution.value.startDate == start + startHours * 3_600)
+    #expect(execution.value.endDate == start + endHours * 3_600)
+  }
+
   @Test("A new event whose end equals its start lasts one hour")
   func emptyNewEventLastsAnHour() async throws {
-    let start = "2028-01-09 15:00:00"
+    let start = "2999-01-09 15:00:00"
     let execution = try await CalendarMutationTool(
       service: InMemoryCalendarService(), confirmation: ScriptedToolMutationConfirmer(.approve)
     ).execute(arguments: .init(action: "create", title: "Dentist", startDate: start, endDate: start))
 
-    #expect(execution.value.endDate == ToolDateFormat().date(from: "2028-01-09 16:00:00"))
+    #expect(execution.value.endDate == ToolDateFormat().date(from: "2999-01-09 16:00:00"))
   }
 
   @Test("A moved timed event keeps its length when daylight saving starts")

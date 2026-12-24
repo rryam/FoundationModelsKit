@@ -3,10 +3,20 @@ import FoundationModels
 import Synchronization
 
 extension ToolMutationOperationError {
-  /// Hands an unlikely date back to the model. A thrown error would end the response, and the model
+  /// Hands an unlikely or unreadable date back to the model. A thrown error would end the response, and the model
   /// could not correct the date.
   var answer: GeneratedContent {
     GeneratedContent(properties: ["status": "failed", "message": failureDescription])
+  }
+}
+
+/// The past dates that one tool has questioned.
+final class QuestionedDates: Sendable {
+  private let dates = Mutex<Set<Date>>([])
+
+  /// Forgets a date that is sent a second time, so that a later request is questioned again.
+  func isNew(_ date: Date) -> Bool {
+    dates.withLock { $0.remove(date) == nil && $0.insert(date).inserted }
   }
 }
 
@@ -18,21 +28,21 @@ extension ToolDateFormat {
   /// A weekday, day of the month or date without a year is the first one that is not over at `now`.
   /// With `next` it is the first one after today, with `last` the latest one before today.
   /// Throws when that is more than ten months away: the day has more likely just passed.
-  /// With `questioningPast`, a full date before today also throws, until it is sent a second time.
+  /// With `questioned`, a full date before today also throws, until it is sent a second time.
   func date(
-    from text: String, relativeTo now: Date, requiresTime: Bool = false, questioningPast: Bool = false
+    from text: String, relativeTo now: Date, requiresTime: Bool = false, questioned: QuestionedDates? = nil
   ) throws -> Date? {
-    func questioned(_ date: Date?) throws -> Date? {
-      guard questioningPast, let date, date < calendar.startOfDay(for: now), Self.isNewPastDate(date) else {
+    func question(_ date: Date?) throws -> Date? {
+      guard let questioned, let date, date < calendar.startOfDay(for: now), questioned.isNew(date) else {
         return date
       }
-      throw unlikely(
+      throw refusal(
         """
         '\(text)' is before today. If the person means that date, call this tool again with exactly the same \
         arguments and it will be saved. If not, use one of the coming days.
         """, now: now)
     }
-    if let date = date(from: text, requiresTime: requiresTime) { return try questioned(date) }
+    if let date = date(from: text, requiresTime: requiresTime) { return try question(date) }
 
     let pattern = /(.+?)(?:,? (?:at )?(\d{1,2}:\d{2}(?::\d{2})?))?/
     guard
@@ -55,12 +65,13 @@ extension ToolDateFormat {
     case ["yesterday"]: return moment(-1)
     case ["today"]: return moment(0)
     case ["tomorrow"]: return moment(1)
+    case ["day", "after", "tomorrow"]: return moment(2)
     default: break
     }
 
     if words.count == 3, let year = words.last, year.count == 4,
       let wanted = dayComponents(words.dropLast()), let month = wanted.month, let day = wanted.day {
-      return try questioned(moment("\(year)-\(month)-\(day)"))
+      return try question(moment("\(year)-\(month)-\(day)"))
     }
     let direction = ["this", "next", "last"].contains(words[0]) ? words.removeFirst() : "this"
     guard let wanted = dayComponents(words) else { return nil }
@@ -76,34 +87,32 @@ extension ToolDateFormat {
     }
     guard let offset = offsets.first(where: isWanted) else { return nil }
     guard offset <= 300 else {
-      throw unlikely(
+      throw refusal(
         "'\(text)' is not in the next ten months. Give the year, or use one of the coming days.", now: now)
     }
     return moment(offset)
   }
 
   /// Parses what `date(from:relativeTo:requiresTime:)` does, and a time on the day of `start`.
-  /// A time up to twelve hours before the start is one after midnight.
+  /// Midnight, and a time more than twelve hours before the start, are on the next day.
   func endDate(from text: String, start: Date?, relativeTo now: Date) throws -> Date? {
-    guard let start, text.wholeMatch(of: /\s*\d{1,2}:\d{2}(:\d{2})?\s*/) != nil else {
+    guard let start, let end = date(fromTime: text, onDayOf: start) else {
       return try date(from: text, relativeTo: now, requiresTime: true)
     }
-    let time = text.trimmingCharacters(in: .whitespaces)
-    guard let end = date(from: "\(dayString(from: start)) \(time)") else { return nil }
-    guard start.timeIntervalSince(end) > 43_200 else { return end }
+    let isNextDay = start.timeIntervalSince(end) > 43_200 || end == calendar.startOfDay(for: start)
+    guard end < start, isNextDay else { return end }
     return calendar.date(byAdding: .day, value: 1, to: start).flatMap {
-      date(from: "\(dayString(from: $0)) \(time)")
+      date(fromTime: text, onDayOf: $0)
     }
   }
 
-  private static let questionedPastDates = Mutex<Set<Date>>([])
-
-  /// Forgets a date that is sent a second time, so that a later request is questioned again.
-  private static func isNewPastDate(_ date: Date) -> Bool {
-    questionedPastDates.withLock { $0.remove(date) == nil && $0.insert(date).inserted }
+  /// Parses `HH:mm[:ss]`.
+  func date(fromTime text: String, onDayOf day: Date) -> Date? {
+    guard text.contains(/^\s*\d{1,2}:/) else { return nil }
+    return date(from: "\(dayString(from: day)) \(text.trimmingCharacters(in: .whitespaces))")
   }
 
-  private func unlikely(_ message: String, now: Date) -> ToolMutationOperationError {
+  func refusal(_ message: String, now: Date) -> ToolMutationOperationError {
     let days = (0..<14).compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
       .map(formatter("EEEE yyyy-MM-dd").string)
     return ToolMutationOperationError(

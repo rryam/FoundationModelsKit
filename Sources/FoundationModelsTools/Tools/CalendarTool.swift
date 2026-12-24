@@ -198,6 +198,7 @@ public struct CalendarMutationTool: Tool {
   private let executor: ToolMutationExecutor
   /// Today, for days that the model passes on in words.
   var now: @Sendable () -> Date = Date.init
+  private let questionedDates = QuestionedDates()
 
   public init(
     service: any CalendarMutating,
@@ -216,7 +217,7 @@ public struct CalendarMutationTool: Tool {
     arguments: Arguments
   ) async throws -> ToolMutationExecution<CalendarEventRecord> {
     let (prepared, request) = try await confirmable(
-      try prepare(arguments), calendarName: arguments.calendarName)
+      try await prepare(arguments), calendarName: arguments.calendarName)
     let service = service
 
     return try await executor.execute(
@@ -275,6 +276,12 @@ public struct CalendarMutationTool: Tool {
       execution = try await execute(arguments: arguments)
     } catch let error as ToolMutationOperationError {
       return error.answer
+    } catch let error as CalendarToolError {
+      switch error {
+      case .invalidStartDate, .invalidEndDate:
+        return ToolDateFormat().refusal(error.localizedDescription, now: now()).answer
+      default: throw error
+      }
     }
     let event = execution.value
     let action = execution.receipt.request.action
@@ -294,7 +301,7 @@ public struct CalendarMutationTool: Tool {
     ])
   }
 
-  private func prepare(_ arguments: Arguments) throws -> PreparedMutation {
+  private func prepare(_ arguments: Arguments) async throws -> PreparedMutation {
     let now = now()
     let arguments = Arguments(
       action: arguments.action, title: arguments.title.nonBlank, startDate: arguments.startDate.nonBlank,
@@ -310,7 +317,7 @@ public struct CalendarMutationTool: Tool {
       }
       guard let startDateText = arguments.startDate,
         let startDate = try ToolDateFormat().date(
-          from: startDateText, relativeTo: now, requiresTime: true, questioningPast: true)
+          from: startDateText, relativeTo: now, requiresTime: true, questioned: questionedDates)
       else {
         throw CalendarToolError.invalidStartDate
       }
@@ -350,11 +357,17 @@ public struct CalendarMutationTool: Tool {
         throw CalendarToolError.noChanges
       }
       let format = ToolDateFormat()
-      let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) {
-        try format.date(from: $0, relativeTo: now, requiresTime: true)
+      // A time without a day is on the day of the event.
+      let isTimeOnly = (arguments.startDate ?? arguments.endDate)?.contains(/^\s*\d{1,2}:/) == true
+      let current =
+        isTimeOnly
+        ? try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil)?.startDate : nil
+      let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) { text in
+        try current.flatMap { format.date(fromTime: text, onDayOf: $0) }
+          ?? format.date(from: text, relativeTo: now, requiresTime: true)
       }
       let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate) {
-        try format.endDate(from: $0, start: startDate, relativeTo: now)
+        try format.endDate(from: $0, start: startDate ?? current, relativeTo: now)
       }
       if let startDate, let endDate, endDate < startDate {
         throw CalendarToolError.endBeforeStart
@@ -670,9 +683,15 @@ public enum CalendarToolError: Error, LocalizedError, Sendable {
     case .missingTitle:
       "Title is required to create an event."
     case .invalidStartDate:
-      "Invalid start date format. Use YYYY-MM-DD HH:mm:ss."
+      """
+      Invalid start date format. Use 'YYYY-MM-DD HH:mm', or a day in English \
+      with a time, such as 'tomorrow 15:00' or 'Friday 15:00'.
+      """
     case .invalidEndDate:
-      "Invalid end date format. Use YYYY-MM-DD HH:mm:ss."
+      """
+      Invalid end date format. Use 'HH:mm', 'YYYY-MM-DD HH:mm', or a day in English \
+      with a time, such as 'tomorrow 15:00' or 'Friday 15:00'.
+      """
     case .endBeforeStart:
       "The event end date cannot be earlier than its start date."
     case .noChanges:
