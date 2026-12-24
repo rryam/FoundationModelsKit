@@ -27,8 +27,10 @@ extension ToolDateFormat {
         return date
       }
       throw unlikely(
-        "'\(text)' is in the past. Use one of the coming days, or send the same date again if the person means it.",
-        now: now)
+        """
+        '\(text)' is before today. If the person means that date, call this tool again with exactly the same \
+        arguments and it will be saved. If not, use one of the coming days.
+        """, now: now)
     }
     if let date = date(from: text, requiresTime: requiresTime) { return try questioned(date) }
 
@@ -105,7 +107,7 @@ extension ToolDateFormat {
     let days = (0..<14).compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
       .map(formatter("EEEE yyyy-MM-dd").string)
     return ToolMutationOperationError(
-      failureDescription: "\(message) Nothing was changed. Today is \(days.joined(separator: ", ")).",
+      failureDescription: "\(message) Nothing was saved yet. Today is \(days.joined(separator: ", ")).",
       commitState: .notAttempted)
   }
 

@@ -78,7 +78,7 @@ struct ToolDateFormatTests {
 
     let first = try await tool.call(arguments: arguments)
     #expect(try first.value(String.self, forProperty: "status") == "failed")
-    #expect(try first.value(String.self, forProperty: "message").contains("in the past"))
+    #expect(try first.value(String.self, forProperty: "message").contains("before today"))
     #expect(await confirmer.requests().isEmpty)
 
     let second = try await tool.call(arguments: arguments)
