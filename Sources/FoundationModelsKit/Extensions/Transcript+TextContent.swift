@@ -19,6 +19,21 @@ public extension Sequence where Element == Transcript.Segment {
     }
 }
 
+extension Sequence where Element == Transcript.Segment {
+    /// The text of a tool result, with structured content as JSON.
+    func textAndJSON() -> String? {
+        let text = compactMap { segment in
+            switch segment {
+            case .text(let text): text.content
+            case .structure(let structure): structure.content.jsonString
+            default: nil
+            }
+        }
+        .joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+}
+
 public extension Transcript.Entry {
     func textContentJoined(separator: String = " ") -> String? {
         switch self {

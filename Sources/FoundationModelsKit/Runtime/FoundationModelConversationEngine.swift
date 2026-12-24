@@ -769,7 +769,7 @@ private extension FoundationModelConversationEngine {
             var prompt = "Answer my last message from the tool results."
             let entries = turn.map { entry -> Transcript.Entry in
                 guard case .toolOutput(let output) = entry,
-                      let text = entry.textContentJoined(), text.count > limit else { return entry }
+                      let text = output.segments.textAndJSON(), text.count > limit else { return entry }
                 prompt = "Answer my last message from the tool results. They were too long, so only the first part is "
                     + "shown. Say that your answer covers only that part, and do not give totals."
                 let shortened = text.prefix(limit) + "… [The rest of this result is missing.]"
