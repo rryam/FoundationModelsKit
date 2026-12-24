@@ -27,6 +27,7 @@ extension ToolDateFormat {
   ///
   /// A weekday, day of the month or date without a year is the first one that is not over at `now`.
   /// With `next` it is the first one after today, with `last` the latest one before today.
+  /// `Tuesday in two weeks`, `two weeks from now` and `next week Tuesday` count weeks from Monday.
   /// Throws when that is more than ten months away: the day has more likely just passed.
   /// With `questioned`, `yesterday` or a full date before today also throws, until it is sent a second time.
   func date(
@@ -69,6 +70,13 @@ extension ToolDateFormat {
     default: break
     }
 
+    if let offset = weekOffset(words, from: noon) { return moment(offset) }
+    // A weekday beside a date has to agree with it.
+    if words.count > 1, let weekday = dayComponents([words[0]])?.weekday {
+      let rest = words.dropFirst().joined(separator: " ") + (match.2.map { " \($0)" } ?? "")
+      let date = try date(from: rest, relativeTo: now, requiresTime: requiresTime, questioned: questioned)
+      return date.flatMap { calendar.component(.weekday, from: $0) == weekday ? $0 : nil }
+    }
     if words.count == 3, let year = words.last, year.count == 4,
       let wanted = dayComponents(words.dropLast()), let month = wanted.month, let day = wanted.day {
       return try question(moment("\(year)-\(month)-\(day)"))
@@ -118,6 +126,23 @@ extension ToolDateFormat {
     return ToolMutationOperationError(
       failureDescription: "\(message) Nothing was saved yet. Today is \(days.joined(separator: ", ")).",
       commitState: .notAttempted)
+  }
+
+  /// The days to `tuesday in two weeks`, `two weeks from now` or `next week tuesday`.
+  private func weekOffset(_ words: [String], from now: Date) -> Int? {
+    let pattern = /(?:(\w+) )?(?:in (\w+) weeks?|(\w+) weeks? from now|(next) week)(?: (\w+))?/
+    guard let match = words.joined(separator: " ").wholeMatch(of: pattern) else { return nil }
+    let count = match.4 ?? match.2 ?? match.3 ?? ""
+    let names: [Substring] = ["next", "two", "three", "four", "five", "six"]
+    guard let weeks = names.firstIndex(of: count).map({ $0 + 1 }) ?? Int(count) ?? (count == "one" ? 1 : nil),
+      (1...52).contains(weeks)
+    else {
+      return nil
+    }
+    guard let name = match.1 ?? match.5 else { return match.4 == nil ? weeks * 7 : nil }
+    guard match.1 == nil || match.5 == nil, let day = dayComponents([String(name)])?.weekday else { return nil }
+    func daysAfterMonday(_ weekday: Int) -> Int { (weekday + 5) % 7 }
+    return weeks * 7 + daysAfterMonday(day) - daysAfterMonday(calendar.component(.weekday, from: now))
   }
 
   /// `friday`, `day 2`, `january 15` or `15 january`, also with the names in the person's language

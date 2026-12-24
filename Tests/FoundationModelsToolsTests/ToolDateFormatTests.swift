@@ -31,6 +31,9 @@ struct ToolDateFormatTests {
       ("day 2 15:00", "2027-01-02 15:00"), ("day 24 15:00", "2026-12-24 15:00"),
       ("January 15 15:00", "2027-01-15 15:00"),
       ("January 15, 2027 15:00", "2027-01-15 15:00"), ("1 December 2026 at 15:00", "2026-12-01 15:00"),
+      ("Friday, December 25, 2026 15:00", "2026-12-25 15:00"), ("Friday 2026-12-25 15:00", "2026-12-25 15:00"),
+      ("Tuesday in two weeks 09:00", "2027-01-05 09:00"), ("two weeks from now 09:00", "2027-01-07 09:00"),
+      ("next week Tuesday 09:00", "2026-12-29 09:00"), ("Sunday next week 09:00", "2027-01-03 09:00"),
       ("2020-01-05 15:00", "2020-01-05 15:00")
     ])
   func relativeDays(text: String, expected: String) throws {
@@ -52,7 +55,8 @@ struct ToolDateFormatTests {
     "Words that name no day are refused",
     arguments: [
       "", ",", "soon 15:00", "Freitag 15:00", "next 15:00", "day 32 15:00", "Friday 25:00",
-      "February 30 15:00", "February 30, 2027 15:00"
+      "February 30 15:00", "February 30, 2027 15:00",
+      "Monday, December 25, 2026 15:00", "next week 15:00", "Tuesday in some weeks 15:00"
     ])
   func unknownDays(text: String) throws {
     #expect(try ToolDateFormat(locale: Locale(identifier: "en_US")).date(from: text, relativeTo: .now) == nil)
@@ -94,7 +98,7 @@ struct ToolDateFormatTests {
 
   @Test(
     "A date that cannot be read is handed back with the forms that can",
-    arguments: ["Tuesday in two weeks 09:00", "in two weeks 09:00", "Friday 3 PM", "tomorrow 7:00 PM", "2nd 09:00"])
+    arguments: ["next week 09:00", "Friday 3 PM", "tomorrow 7:00 PM", "2nd 09:00"])
   func unreadableDateIsHandedBack(text: String) async throws {
     let confirmer = ScriptedToolMutationConfirmer([.approve, .approve, .approve])
     let calendar = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)

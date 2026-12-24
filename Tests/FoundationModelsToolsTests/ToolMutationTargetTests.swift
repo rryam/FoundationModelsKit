@@ -295,6 +295,63 @@ struct ToolMutationTargetTests {
     #expect(execution.value.endDate == start + endHours * 3_600)
   }
 
+  @Test("An update that turns an event into another one is handed back; a rename and a move are written")
+  func overwriteIsHandedBack() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let service = InMemoryCalendarService(events: [event])
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let tool = CalendarMutationTool(service: service, confirmation: confirmer)
+
+    for arguments in [
+      CalendarMutationTool.Arguments(
+        action: "update", title: "Painting", startDate: "2999-01-09 15:00", eventId: event.id),
+      .init(action: "update", title: "Painting", notes: "Blocked", eventId: event.id)
+    ] {
+      let answer = try await tool.call(arguments: arguments)
+      #expect(try answer.value(String.self, forProperty: "status") == "failed")
+      #expect(try answer.value(String.self, forProperty: "message").contains("'create'"))
+    }
+    #expect(await confirmer.requests().isEmpty)
+    #expect(await service.events() == [event])
+
+    for arguments in [
+      CalendarMutationTool.Arguments(action: "update", title: "Painting", eventId: event.id),
+      .init(action: "update", title: "Painting", startDate: "2999-01-09 15:00", eventId: event.id)
+    ] {
+      let answer = try await tool.call(arguments: arguments)
+      #expect(try answer.value(String.self, forProperty: "status") == "success")
+    }
+  }
+
+  @Test(
+    "A length in minutes sets the end, and the answer says when neither was given",
+    arguments: [
+      ("", 90, 90, false), ("", 0, 60, true), ("17:00", 0, 120, false), ("15:00", 0, 60, true)
+    ])
+  func lengthInMinutes(end: String, minutes: Int, expected: Int, isDefault: Bool) async throws {
+    let service = InMemoryCalendarService()
+    let answer = try await CalendarMutationTool(
+      service: service, confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).call(
+      arguments: .init(
+        action: "create", title: "Yoga", startDate: "2999-01-09 15:00", endDate: end, durationMinutes: minutes))
+
+    let event = try #require(await service.events().first)
+    #expect(event.endDate == event.startDate + TimeInterval(expected) * 60)
+    #expect(try answer.value(String.self, forProperty: "message").contains("no end was given") == isDefault)
+  }
+
+  @Test("A length in minutes alone changes the end of an event")
+  func lengthOfAnUpdate() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).execute(arguments: .init(action: "update", eventId: event.id, durationMinutes: 90))
+
+    #expect(execution.value.startDate == event.startDate)
+    #expect(execution.value.endDate == event.startDate + 5_400)
+  }
+
   @Test("A new event whose end equals its start lasts one hour")
   func emptyNewEventLastsAnHour() async throws {
     let start = "2999-01-09 15:00:00"
