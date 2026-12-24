@@ -34,6 +34,9 @@ public final class FoundationModelConversationEngine {
     private var cancelActiveTask: (() -> Void)?
     private var activeTaskID: UUID?
     private var runningRequest: (session: LanguageModelSession, transcriptBefore: Transcript)?
+    /// The prompt, tool calls and tool results of the last request, if it failed after a tool had returned.
+    private var failedToolTurn: [Transcript.Entry] = []
+    let toolRuns = FoundationModelToolRunTracker()
     /// Changes when the conversation is reset or a message is stopped, which ends messages still being sent.
     private var sessionResetID = UUID()
     private var conversationID = UUID()
@@ -88,6 +91,7 @@ public final class FoundationModelConversationEngine {
     ) {
         var configuration = configuration
         configuration.modelRuntime = FoundationModelSessionFactory.resolvedRuntime(configuration.modelRuntime)
+        configuration.tools = toolRuns.trackingBeforeOS27(configuration.tools)
         self.configuration = configuration
         self.model = model
         self.sessionInstructions = configuration.baseInstructions
@@ -135,7 +139,7 @@ public final class FoundationModelConversationEngine {
             configuration.guardrails = guardrails
         }
         if let tools {
-            configuration.tools = tools
+            configuration.tools = toolRuns.trackingBeforeOS27(tools)
         }
         if adapterURL != nil {
             configuration.modelRuntime = .onDevice
@@ -166,7 +170,8 @@ public final class FoundationModelConversationEngine {
     /// reply is then either gone or already in the conversation, so check `session.transcript`.
     /// After a finished summary the conversation stays summarized and the stopped message isn't in it,
     /// so send that message again. Stopping a running request replaces `session` with a new one that
-    /// holds the conversation up to the stopped message.
+    /// holds the conversation up to the stopped message. One exception: if tools had already run before a
+    /// context overflow and the stop comes after the summary, the message and the tool results stay.
     public func cancelActiveResponse() {
         let wasPreparing = isSummarizing || isApplyingWindow
         stopActiveMessage()
@@ -260,6 +265,7 @@ public final class FoundationModelConversationEngine {
             return try await finishTurn(with: response, resetID: resetID)
         } catch where FoundationModelErrorProjection.isContextOverflow(error) {
             return try await recoverFromContextOverflow(
+                error,
                 userMessage: prompt,
                 resetID: resetID,
                 generationOptions: generationOptions,
@@ -285,6 +291,7 @@ public final class FoundationModelConversationEngine {
             return try await finishTurn(with: response, resetID: resetID)
         } catch where FoundationModelErrorProjection.isContextOverflow(error) {
             return try await recoverFromContextOverflow(
+                error,
                 userMessage: prompt,
                 resetID: resetID,
                 generationOptions: generationOptions,
@@ -355,8 +362,21 @@ private extension FoundationModelConversationEngine {
     /// Runs a request on the current session, and leaves that session if the request is stopped.
     func runRequest(_ request: () async throws -> String) async throws -> String {
         let requestSession = session
-        runningRequest = (requestSession, requestSession.transcript)
+        let transcriptBefore = requestSession.transcript
+        runningRequest = (requestSession, transcriptBefore)
+        failedToolTurn = []
+        toolRuns.setHasRunTool(false)
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+            requestSession.transcriptErrorHandlingPolicy = .preserveTranscript
+        }
+        #endif
         defer {
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+                requestSession.transcriptErrorHandlingPolicy = nil
+            }
+            #endif
             if runningRequest?.session === requestSession {
                 if !Task.isCancelled {
                     runningRequest = nil
@@ -365,7 +385,20 @@ private extension FoundationModelConversationEngine {
                 }
             }
         }
-        return try await request()
+        do {
+            return try await request()
+        } catch where !Task.isCancelled
+            && FoundationModelErrorProjection.project(error)?.category != .concurrentRequests {
+            let turn = Array(requestSession.transcript.dropFirst(transcriptBefore.count))
+            let lastOutput = turn.lastIndex { if case .toolOutput = $0 { true } else { false } }
+            failedToolTurn = lastOutput.map { Array(turn[...$0]) } ?? []
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+                requestSession.transcript = transcriptBefore
+            }
+            #endif
+            throw error
+        }
     }
 
     /// Continues on a new session, because a stopped request can keep the old one busy. The next request
@@ -643,6 +676,7 @@ private extension FoundationModelConversationEngine {
     }
 
     func recoverFromContextOverflow(
+        _ overflow: any Error,
         userMessage: String,
         resetID: UUID,
         generationOptions: FoundationModelGenerationOptions?,
@@ -650,6 +684,8 @@ private extension FoundationModelConversationEngine {
         onPartialResponse: (@MainActor @Sendable (String) -> Void)?
     ) async throws -> String {
         try checkNotReset(since: resetID)
+        let toolTurn = failedToolTurn
+        let toolsRan = toolRuns.hasRunTool || !toolTurn.isEmpty
         let owner = UUID()
         summarizingOwner = owner
         isSummarizing = true
@@ -688,6 +724,17 @@ private extension FoundationModelConversationEngine {
         }
 
         try checkNotReset(since: resetID)
+        var userMessage = userMessage
+        var generationOptions = generationOptions
+        if toolsRan {
+            // The tools must not run a second time, because they can have side effects.
+            guard let answerOnly = try? (generationOptions ?? .init()).disallowingTools(),
+                  let retryPrompt = continueToolTurn(toolTurn) else { throw overflow }
+            generationOptions = answerOnly
+            userMessage = retryPrompt
+        }
+        let retrySession = session
+        let retryPromptIndex = retrySession.transcript.count
         let response: String
         switch responseMode {
         case .streaming:
@@ -700,6 +747,8 @@ private extension FoundationModelConversationEngine {
             response = try await oneShotResponse(to: userMessage, generationOptions: generationOptions)
         }
 
+        if toolsRan { removeEntry(at: retryPromptIndex, from: retrySession) }
+        try checkNotReset(since: resetID)
         let conversation = conversationID
         let answer = try await finishTurn(with: response, resetID: resetID)
         if sessionResetID == resetID, summarizingOwner == owner {
@@ -708,6 +757,41 @@ private extension FoundationModelConversationEngine {
         }
         guard conversationID == conversation else { throw CancellationError() }
         return answer
+    }
+
+    /// Adds a turn whose tools have already run to the session, and returns the prompt that gets its answer.
+    /// Long tool results are shortened to fit.
+    func continueToolTurn(_ turn: [Transcript.Entry]) -> String? {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !turn.isEmpty {
+            let outputCount = turn.count { if case .toolOutput = $0 { true } else { false } }
+            let limit = max(summaryContextSize, 4_096) / 2 / max(outputCount, 1)
+            var prompt = "Answer my last message from the tool results."
+            let entries = turn.map { entry -> Transcript.Entry in
+                guard case .toolOutput(let output) = entry,
+                      let text = entry.textContentJoined(), text.count > limit else { return entry }
+                prompt = "Answer my last message from the tool results. They were too long, so only the first part is "
+                    + "shown. Say that your answer covers only that part, and do not give totals."
+                let shortened = text.prefix(limit) + "… [The rest of this result is missing.]"
+                let segment = Transcript.Segment.text(.init(content: String(shortened)))
+                return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: [segment]))
+            }
+            session.transcript = Transcript(entries: Array(session.transcript) + entries)
+            return prompt
+        }
+        #endif
+        return nil
+    }
+
+    func removeEntry(at index: Int, from session: LanguageModelSession) {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
+            var entries = Array(session.transcript)
+            guard entries.indices.contains(index) else { return }
+            entries.remove(at: index)
+            session.transcript = Transcript(entries: entries)
+        }
+        #endif
     }
 
     func finishTurn(with response: String, resetID: UUID) async throws -> String {

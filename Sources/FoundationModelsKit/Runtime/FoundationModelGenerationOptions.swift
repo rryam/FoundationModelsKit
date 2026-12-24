@@ -48,6 +48,12 @@ public struct FoundationModelGenerationOptions: Sendable, Hashable, Codable {
         }
     }
 
+    func disallowingTools() throws -> Self {
+        var options = self
+        try options.setToolCallingMode(.disallowed)
+        return options
+    }
+
     private mutating func setToolCallingMode(_ mode: ToolCallingMode) throws {
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
