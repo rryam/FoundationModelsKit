@@ -35,7 +35,7 @@ public final class FoundationModelConversationEngine {
     private var activeTaskID: UUID?
     private var runningRequest: (session: LanguageModelSession, transcriptBefore: Transcript)?
     /// The prompt, tool calls and tool results of the last request, if it failed after a tool had returned.
-    private var failedToolTurn: [Transcript.Entry] = []
+    private var failedToolTurn = FinishedToolTurn()
     let toolRuns = FoundationModelToolRunTracker()
     /// Changes when the conversation is reset or a message is stopped, which ends messages still being sent.
     private var sessionResetID = UUID()
@@ -170,8 +170,8 @@ public final class FoundationModelConversationEngine {
     /// reply is then either gone or already in the conversation, so check `session.transcript`.
     /// After a finished summary the conversation stays summarized and the stopped message isn't in it,
     /// so send that message again. Stopping a running request replaces `session` with a new one that
-    /// holds the conversation up to the stopped message. One exception: if tools had already run before a
-    /// context overflow and the stop comes after the summary, the message and the tool results stay.
+    /// holds the conversation up to the stopped message. If a tool has already returned, the message, its
+    /// tool calls and their results stay in the conversation, so that finished work isn't done twice.
     public func cancelActiveResponse() {
         let wasPreparing = isSummarizing || isApplyingWindow
         stopActiveMessage()
@@ -302,6 +302,11 @@ public final class FoundationModelConversationEngine {
     }
 }
 
+private struct FinishedToolTurn {
+    var entries: [Transcript.Entry] = []
+    var isShortened = false
+}
+
 private extension FoundationModelConversationEngine {
     enum ResponseMode {
         case streaming
@@ -364,7 +369,7 @@ private extension FoundationModelConversationEngine {
         let requestSession = session
         let transcriptBefore = requestSession.transcript
         runningRequest = (requestSession, transcriptBefore)
-        failedToolTurn = []
+        failedToolTurn = FinishedToolTurn()
         toolRuns.setHasRunTool(false)
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
@@ -389,12 +394,12 @@ private extension FoundationModelConversationEngine {
             return try await request()
         } catch where !Task.isCancelled
             && FoundationModelErrorProjection.project(error)?.category != .concurrentRequests {
-            let turn = Array(requestSession.transcript.dropFirst(transcriptBefore.count))
-            let lastOutput = turn.lastIndex { if case .toolOutput = $0 { true } else { false } }
-            failedToolTurn = lastOutput.map { Array(turn[...$0]) } ?? []
+            failedToolTurn = finishedToolTurn(in: requestSession, after: transcriptBefore)
+            let keepsTurn = FoundationModelErrorProjection.isContextOverflow(error)
             #if compiler(>=6.4)
             if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *) {
                 requestSession.transcript = transcriptBefore
+                if keepsTurn { append(failedToolTurn.entries, to: requestSession) }
             }
             #endif
             throw error
@@ -407,7 +412,8 @@ private extension FoundationModelConversationEngine {
         guard let request = runningRequest else { return false }
         runningRequest = nil
         guard request.session === session else { return false }
-        session = makeSession(continuing: request.transcriptBefore)
+        let toolTurn = finishedToolTurn(in: request.session, after: request.transcriptBefore)
+        session = makeSession(continuing: Transcript(entries: Array(request.transcriptBefore) + toolTurn.entries))
         sessionCount += 1
         return true
     }
@@ -685,7 +691,8 @@ private extension FoundationModelConversationEngine {
     ) async throws -> String {
         try checkNotReset(since: resetID)
         let toolTurn = failedToolTurn
-        let toolsRan = toolRuns.hasRunTool || !toolTurn.isEmpty
+        let toolsRan = toolRuns.hasRunTool || !toolTurn.entries.isEmpty
+        let unansweredTurn = unansweredToolTurn(in: session)
         let owner = UUID()
         summarizingOwner = owner
         isSummarizing = true
@@ -713,6 +720,7 @@ private extension FoundationModelConversationEngine {
         } catch {
             try checkNotReset(since: resetID)
             createFreshSessionAfterOverflow()
+            append(unansweredTurn, to: session)
             try checkNotReset(since: resetID)
 
             if let overflowResetMessage = trimmedOverflowResetMessage() {
@@ -724,14 +732,19 @@ private extension FoundationModelConversationEngine {
         }
 
         try checkNotReset(since: resetID)
+        append(unansweredTurn, to: session)
         var userMessage = userMessage
         var generationOptions = generationOptions
         if toolsRan {
             // The tools must not run a second time, because they can have side effects.
             guard let answerOnly = try? (generationOptions ?? .init()).disallowingTools(),
-                  let retryPrompt = continueToolTurn(toolTurn) else { throw overflow }
+                  !toolTurn.entries.isEmpty else { throw overflow }
             generationOptions = answerOnly
-            userMessage = retryPrompt
+            userMessage = "Answer my last message from the tool results."
+            if toolTurn.isShortened {
+                userMessage += " They were too long, so only the first part is shown. "
+                    + "Say that your answer covers only that part, and do not give totals."
+            }
         }
         let retrySession = session
         let retryPromptIndex = retrySession.transcript.count
@@ -759,28 +772,42 @@ private extension FoundationModelConversationEngine {
         return answer
     }
 
-    /// Adds a turn whose tools have already run to the session, and returns the prompt that gets its answer.
+    /// The prompt, tool calls and tool results since `transcript`. Empty if no tool has returned.
     /// Long tool results are shortened to fit.
-    func continueToolTurn(_ turn: [Transcript.Entry]) -> String? {
+    func finishedToolTurn(in session: LanguageModelSession, after transcript: Transcript) -> FinishedToolTurn {
+        let entries = Array(session.transcript.dropFirst(transcript.count))
+        let outputCount = entries.count { if case .toolOutput = $0 { true } else { false } }
+        guard outputCount > 0,
+              let end = entries.lastIndex(where: { if case .toolOutput = $0 { true } else { false } }) else {
+            return FinishedToolTurn()
+        }
+        let limit = max(summaryContextSize, 4_096) / 2 / outputCount
+        var turn = FinishedToolTurn()
+        turn.entries = entries[...end].map { entry in
+            guard case .toolOutput(let output) = entry,
+                  let text = output.segments.textAndJSON(), text.count > limit else { return entry }
+            turn.isShortened = true
+            let shortened = text.prefix(limit) + "… [The rest of this result is missing.]"
+            let segment = Transcript.Segment.text(.init(content: String(shortened)))
+            return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: [segment]))
+        }
+        return turn
+    }
+
+    /// The last turn, if the conversation ends with tool results that have no answer yet.
+    func unansweredToolTurn(in session: LanguageModelSession) -> [Transcript.Entry] {
+        let entries = Array(session.transcript)
+        guard case .toolOutput? = entries.last,
+              let start = entries.lastIndex(where: { if case .prompt = $0 { true } else { false } }) else { return [] }
+        return Array(entries[start...])
+    }
+
+    func append(_ entries: [Transcript.Entry], to session: LanguageModelSession) {
         #if compiler(>=6.4)
-        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !turn.isEmpty {
-            let outputCount = turn.count { if case .toolOutput = $0 { true } else { false } }
-            let limit = max(summaryContextSize, 4_096) / 2 / max(outputCount, 1)
-            var prompt = "Answer my last message from the tool results."
-            let entries = turn.map { entry -> Transcript.Entry in
-                guard case .toolOutput(let output) = entry,
-                      let text = entry.textContentJoined(), text.count > limit else { return entry }
-                prompt = "Answer my last message from the tool results. They were too long, so only the first part is "
-                    + "shown. Say that your answer covers only that part, and do not give totals."
-                let shortened = text.prefix(limit) + "… [The rest of this result is missing.]"
-                let segment = Transcript.Segment.text(.init(content: String(shortened)))
-                return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: [segment]))
-            }
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !entries.isEmpty {
             session.transcript = Transcript(entries: Array(session.transcript) + entries)
-            return prompt
         }
         #endif
-        return nil
     }
 
     func removeEntry(at index: Int, from session: LanguageModelSession) {

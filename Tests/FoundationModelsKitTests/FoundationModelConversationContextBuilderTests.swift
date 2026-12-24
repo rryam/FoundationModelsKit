@@ -16,6 +16,13 @@ struct FoundationModelConversationContextBuilderTests {
           segments: [.text(Transcript.TextSegment(content: "Sunny and 72 degrees"))]
         )
       ),
+      .toolOutput(
+        Transcript.ToolOutput(
+          id: "calendar-output",
+          toolName: "calendar",
+          segments: [.structure(.init(source: "calendar", content: GeneratedContent(properties: ["title": "Dentist"])))]
+        )
+      ),
       .response(.init(assetIDs: [], segments: [.text(.init(content: "It is sunny."))]))
     ])
 
@@ -28,6 +35,7 @@ struct FoundationModelConversationContextBuilderTests {
     #expect(text.contains("User: What is the weather?"))
     #expect(text.contains("Tool Call: weather-call"))
     #expect(text.contains("Tool Output (weather): Sunny and 72 degrees"))
+    #expect(text.contains("Tool Output (calendar): {\"title\": \"Dentist\"}"))
     #expect(text.contains("Assistant: It is sunny."))
   }
 }
