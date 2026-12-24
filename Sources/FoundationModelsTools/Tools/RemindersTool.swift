@@ -356,8 +356,9 @@ public struct RemindersMutationTool: Tool {
         throw RemindersToolError.reminderNotFound
       }
       if case .update = mutation {
-        try NamedListMatch.rejectMove(
-          of: "a reminder", from: reminder.listName, to: listName, kind: "list")
+        try await NamedListMatch.rejectMove(
+          of: "a reminder", from: reminder.listName, to: listName, kind: "list"
+        ) { try await service.listTitle(forName: nil) }
       }
       return mutationRequest(for: mutation, reminder: reminder)
     } catch {

@@ -8,10 +8,11 @@ enum NamedListMatch {
     let isWritable: Bool
   }
 
+  private static let emptyNames: Set<String> = ["none", "null", "nil"]
+
   /// What the on-device model sends when the person asked for the default one or named none.
   private static let defaultNames: Set<String> = [
     "default", "default calendar", "default list", "default reminder list", "default reminders list",
-    "none", "null", "nil",
     "standard", "standardkalender", "standardliste",
     "predeterminado", "predeterminada", "calendario predeterminado", "lista predeterminada",
     "por defecto", "calendario por defecto", "lista por defecto",
@@ -24,14 +25,28 @@ enum NamedListMatch {
   }
 
   /// Fails when an update names another calendar or list than the item's own, which it cannot move to.
-  /// The model also repeats the current name, or sends one that means the default, for other changes.
-  static func rejectMove(of item: String, from current: String, to name: String?, kind: String) throws {
+  /// The model also repeats the current name for other changes. A name that means the default is
+  /// compared by the title `defaultTitle` returns, and accepted when that is `nil`.
+  static func rejectMove(
+    of item: String,
+    from current: String,
+    to name: String?,
+    kind: String,
+    defaultTitle: () async throws -> String?
+  ) async throws {
     guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-      name.caseInsensitiveCompare(current.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame,
-      !defaultNames.contains(name.lowercased())
+      !emptyNames.contains(name.lowercased()), !isSame(name, current)
     else { return }
+    if defaultNames.contains(name.lowercased()) {
+      guard let title = try? await defaultTitle(), !isSame(title, current) else { return }
+    }
     throw notAttempted(
       "An update cannot move \(item) to another \(kind). It is still in '\(current)' and nothing was changed.")
+  }
+
+  private static func isSame(_ title: String, _ other: String) -> Bool {
+    title.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(
+      other.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
   }
 
   /// Returns the matching candidate's ID, or `nil` when the default applies: no name was given, or one
@@ -53,7 +68,7 @@ enum NamedListMatch {
     let writable = matches.filter(\.isWritable)
 
     if matches.isEmpty {
-      if defaultNames.contains(name.lowercased()) { return nil }
+      if defaultNames.union(emptyNames).contains(name.lowercased()) { return nil }
       let titles = candidates.filter(\.isWritable).map { "'\($0.title)'" }.joined(separator: ", ")
       throw notAttempted("No \(kind) is named '\(name)'. Available: \(titles).")
     }
