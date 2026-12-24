@@ -78,7 +78,7 @@ public struct FoundationModelErrorProjection: Sendable, Hashable, Codable {
         }
         #endif
 
-        return nil
+        return isPrivateContextOverflow(error) ? Self(category: .contextSizeExceeded) : nil
     }
 
     public init(
@@ -105,6 +105,13 @@ public struct FoundationModelErrorProjection: Sendable, Hashable, Codable {
 }
 
 private extension FoundationModelErrorProjection {
+    /// macOS 27.3 throws this private framework error, not `LanguageModelError`, when a session with tools
+    /// overflows. The domain covers every private generation error; the code is the one for too many tokens.
+    static func isPrivateContextOverflow(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == "com.apple.GenerativeFunctionsFoundation.GenerativeError" && error.code == 4_050_000
+    }
+
     static func project(_ error: LanguageModelSession.GenerationError) -> Self {
         switch error {
         case .exceededContextWindowSize:
