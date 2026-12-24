@@ -298,7 +298,8 @@ public struct CalendarMutationTool: Tool {
         guard let parsed = ToolDateFormat().date(from: endDateText, requiresTime: true) else {
           throw CalendarToolError.invalidEndDate
         }
-        endDate = parsed
+        // The model repeats the start when the person gave no end.
+        endDate = parsed == startDate ? startDate.addingTimeInterval(3_600) : parsed
       } else {
         endDate = startDate.addingTimeInterval(3_600)
       }
@@ -379,7 +380,8 @@ public struct CalendarMutationTool: Tool {
       let event = try await currentEvent(id: id, changes: requested, calendarName: calendarName)
       guard requested != CalendarEventChanges() else { throw CalendarToolError.noChanges }
       let changes = event.map {
-        requested.keepingLength(from: $0.startDate, to: $0.endDate, isAllDay: $0.isAllDay)
+        requested.keepingLength(
+          from: $0.startDate, to: $0.endDate, isAllDay: $0.isAllDay, replacingEmptyLength: true)
       } ?? requested
       let request = updateRequest(id: id, changes: changes, event: event)
       if let event, (changes.endDate ?? event.endDate) < (changes.startDate ?? event.startDate) {
