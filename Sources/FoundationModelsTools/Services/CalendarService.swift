@@ -124,13 +124,17 @@ public struct CalendarEventChanges: Codable, Hashable, Sendable {
 
 extension CalendarEventChanges {
   /// Moves the end along when only the start changes, so that the event keeps its length.
+  /// With `replacingEmptyLength`, an end equal to the start counts as not given for a timed event
+  /// that has a length.
   package func keepingLength(
     from currentStart: Date,
     to currentEnd: Date,
     isAllDay: Bool,
+    replacingEmptyLength: Bool = false,
     calendar: Calendar = .current
   ) -> CalendarEventChanges {
-    guard let startDate, endDate == nil else { return self }
+    let isEmpty = replacingEmptyLength && endDate == startDate && !isAllDay && currentEnd > currentStart
+    guard let startDate, endDate == nil || isEmpty else { return self }
 
     var newEnd = startDate.addingTimeInterval(currentEnd.timeIntervalSince(currentStart))
     if isAllDay {

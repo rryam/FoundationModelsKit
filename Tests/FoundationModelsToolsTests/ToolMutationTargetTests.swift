@@ -210,6 +210,47 @@ struct ToolMutationTargetTests {
     #expect(details.contains(.init(label: "End", value: format.string(from: event.endDate + offset))))
   }
 
+  @Test(
+    "An end equal to the new start keeps the length of a timed event that has one",
+    arguments: [(900.0, false, 900.0), (0.0, false, 0.0), (900.0, true, 0.0)])
+  func emptyLengthIsNoEnd(length: TimeInterval, isAllDay: Bool, expected: TimeInterval) async throws {
+    let event = CalendarEventRecord(
+      id: "event", title: "Dentist", startDate: start, endDate: start + length, calendarTitle: "Work",
+      isAllDay: isAllDay)
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let newStart = ToolDateFormat().string(from: start + week)
+
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: confirmer
+    ).execute(
+      arguments: .init(action: "update", startDate: newStart, endDate: newStart, eventId: "event"))
+
+    let end = start + week + expected
+    #expect(execution.value.endDate == end)
+    let details = try #require(await confirmer.requests().first?.details)
+    #expect(details.contains(.init(label: "End", value: ToolDateFormat().string(from: end))))
+  }
+
+  @Test("A new event whose end equals its start lasts one hour")
+  func emptyNewEventLastsAnHour() async throws {
+    let start = "2028-01-09 15:00:00"
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(), confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).execute(arguments: .init(action: "create", title: "Dentist", startDate: start, endDate: start))
+
+    #expect(execution.value.endDate == ToolDateFormat().date(from: "2028-01-09 16:00:00"))
+  }
+
+  @Test("A moved timed event keeps its length when daylight saving starts")
+  func timedEventKeepsItsLength() {
+    let format = ToolDateFormat(timeZone: TimeZone(identifier: "America/New_York")!)
+    let moved = CalendarEventChanges(startDate: format.date(from: "2026-03-08 01:30:00")).keepingLength(
+      from: format.date(from: "2026-03-01 15:00:00")!, to: format.date(from: "2026-03-01 16:00:00")!,
+      isAllDay: false, calendar: format.calendar)
+
+    #expect(moved.endDate == format.date(from: "2026-03-08 03:30:00"))
+  }
+
   @Test("A service asked directly to move only the start keeps the length too")
   func serviceKeepsLength() async throws {
     let event = FoundationModelsToolsFixtures.calendarEvent
