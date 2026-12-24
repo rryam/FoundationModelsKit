@@ -439,7 +439,7 @@ Calendar and Reminders use four public boundaries:
 
 EventKit gives every occurrence of a repeating event the same identifier. The tools therefore return `CalendarEventRecord.occurrenceID` as the event ID, and updating a repeating event with its bare `id` is refused. An occurrence is found by its ID up to two years from its original date.
 
-A calendar or reminder list name that does not exist fails instead of falling back to the default, and the error text the model sees lists the names of the writable ones.
+A calendar or reminder list name that does not exist fails instead of falling back to the default, and the error text lists the names of the writable ones. An update cannot move an event or reminder: naming a calendar or list other than its current one fails before confirmation. The model sees these texts only if your app passes the error back to it; otherwise the error ends the response.
 
 Receipts distinguish `.notAttempted`, `.notCommitted`, `.committed`, and `.unknown`. An EventKit error after a save begins is intentionally `.unknown`; callers must not claim that a retry is safe when the system cannot prove whether the first write committed.
 

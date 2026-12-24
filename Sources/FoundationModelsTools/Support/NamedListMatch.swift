@@ -14,12 +14,24 @@ enum NamedListMatch {
     "none", "null", "nil",
     "standard", "standardkalender", "standardliste",
     "predeterminado", "predeterminada", "calendario predeterminado", "lista predeterminada",
+    "por defecto", "calendario por defecto", "lista por defecto",
     "par défaut", "calendrier par défaut", "liste par défaut",
     "デフォルト", "デフォルトのカレンダー", "デフォルトカレンダー", "デフォルトのリスト", "デフォルトリスト"
   ]
 
   static func missingDefault(kind: String) -> ToolMutationOperationError {
     notAttempted("There is no default \(kind).")
+  }
+
+  /// Fails when an update names another calendar or list than the item's own, which it cannot move to.
+  /// The model also repeats the current name, or sends one that means the default, for other changes.
+  static func rejectMove(of item: String, from current: String, to name: String?, kind: String) throws {
+    guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+      name.caseInsensitiveCompare(current.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame,
+      !defaultNames.contains(name.lowercased())
+    else { return }
+    throw notAttempted(
+      "An update cannot move \(item) to another \(kind). It is still in '\(current)' and nothing was changed.")
   }
 
   /// Returns the matching candidate's ID, or `nil` when the default applies: no name was given, or one

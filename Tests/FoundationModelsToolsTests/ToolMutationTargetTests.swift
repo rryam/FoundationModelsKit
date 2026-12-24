@@ -28,7 +28,7 @@ struct ToolMutationTargetTests {
     "A name that means the default list is no name",
     arguments: [
       "default", "Default Calendar", "none", "Standard", "Standardkalender",
-      "calendario predeterminado", "Calendrier par défaut", "デフォルト", "デフォルトのカレンダー"
+      "calendario predeterminado", "Calendario por defecto", "Calendrier par défaut", "デフォルト", "デフォルトのカレンダー"
     ])
   func defaultNamesUseDefault(name: String) throws {
     #expect(try match(name, [list("1", "Home"), list("2", "Work")]) == nil)
@@ -91,6 +91,52 @@ struct ToolMutationTargetTests {
 
     #expect(error?.receipt.commitState == .notAttempted)
     #expect(await confirmer.requests().isEmpty)
+  }
+
+  @Test("An update that names another calendar or list fails before confirmation", arguments: [nil, "New"])
+  func movesAreNotConfirmed(title: String?) async throws {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let (calendar, reminders) = updateTools(confirmer)
+
+    let eventError = await #expect(throws: ToolMutationExecutionError.self) {
+      try await calendar.execute(
+        arguments: .init(action: "update", title: title, calendarName: "Home", eventId: "calendar-event-1"))
+    }
+    let reminderError = await #expect(throws: ToolMutationExecutionError.self) {
+      try await reminders.execute(
+        arguments: .init(action: "update", title: title, listName: "Home", reminderId: "reminder-1"))
+    }
+
+    for error in [eventError, reminderError] {
+      #expect(error?.receipt.commitState == .notAttempted)
+      #expect(error?.receipt.message.contains("cannot move") == true)
+    }
+    #expect(await confirmer.requests().isEmpty)
+  }
+
+  @Test(
+    "An update that repeats the current calendar or list, or names the default, is written",
+    arguments: ["Work", " work ", "", "default"])
+  func currentNameIsNoMove(name: String) async throws {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let (calendar, reminders) = updateTools(confirmer)
+
+    let event = try await calendar.execute(
+      arguments: .init(action: "update", title: "New", calendarName: name, eventId: "calendar-event-1"))
+    let reminder = try await reminders.execute(
+      arguments: .init(action: "update", title: "New", listName: name, reminderId: "reminder-1"))
+
+    #expect(event.value.title == "New")
+    #expect(reminder.value.title == "New")
+    await #expect(throws: CalendarToolError.noChanges) {
+      try await calendar.execute(
+        arguments: .init(action: "update", calendarName: name, eventId: "calendar-event-1"))
+    }
+    await #expect(throws: RemindersToolError.noChanges) {
+      try await reminders.execute(
+        arguments: .init(action: "update", listName: name, reminderId: "reminder-1"))
+    }
+    #expect(await confirmer.requests().count == 2)
   }
 
   @Test("An exact name wins over a different capitalization")
@@ -252,6 +298,19 @@ struct ToolMutationTargetTests {
     _ = try? await tool.execute(arguments: .init(action: "delete", reminderId: "reminder-1"))
 
     #expect(await confirmer.requests().first?.summary == "Delete reminder 'reminder-1'")
+  }
+
+  private func updateTools(
+    _ confirmer: ScriptedToolMutationConfirmer
+  ) -> (CalendarMutationTool, RemindersMutationTool) {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let reminder = FoundationModelsToolsFixtures.reminder
+    return (
+      CalendarMutationTool(
+        service: InMemoryCalendarService(events: [event]), confirmation: confirmer),
+      RemindersMutationTool(
+        service: InMemoryRemindersService(reminders: [reminder]), confirmation: confirmer)
+    )
   }
 
   private var standups: [CalendarEventRecord] {

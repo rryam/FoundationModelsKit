@@ -175,7 +175,10 @@ public struct RemindersMutationTool: Tool {
     arguments: Arguments
   ) async throws -> ToolMutationExecution<ReminderRecord> {
     let prepared = try prepare(arguments)
-    let request = try await mutationRequest(for: prepared)
+    let request = try await mutationRequest(for: prepared, listName: arguments.listName)
+    if case .update(_, let changes) = prepared, changes == ReminderChanges() {
+      throw RemindersToolError.noChanges
+    }
     let service = service
     let now = now
 
@@ -278,7 +281,7 @@ public struct RemindersMutationTool: Tool {
     case "update":
       guard
         arguments.title != nil || arguments.notes != nil || arguments.dueDate != nil
-          || arguments.priority != nil
+          || arguments.priority != nil || arguments.listName != nil
       else {
         throw RemindersToolError.noChanges
       }
@@ -319,7 +322,10 @@ public struct RemindersMutationTool: Tool {
     return priority
   }
 
-  private func mutationRequest(for mutation: PreparedMutation) async throws -> ToolMutationRequest {
+  private func mutationRequest(
+    for mutation: PreparedMutation,
+    listName: String?
+  ) async throws -> ToolMutationRequest {
     let id: String
     switch mutation {
     case .create(let draft):
@@ -348,6 +354,10 @@ public struct RemindersMutationTool: Tool {
       }
       guard let reminder = try await reader.reminder(id: id) else {
         throw RemindersToolError.reminderNotFound
+      }
+      if case .update = mutation {
+        try NamedListMatch.rejectMove(
+          of: "a reminder", from: reminder.listName, to: listName, kind: "list")
       }
       return mutationRequest(for: mutation, reminder: reminder)
     } catch {
