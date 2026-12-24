@@ -775,7 +775,7 @@ private extension FoundationModelConversationEngine {
             let estimate = outputs.reduce(0) { $0 + $1.estimatedTokenCount }
             let size = await tokenCount(of: outputs, after: others) ?? estimate * 4 / 3
             let limit = max(min(available, contextSize * 5 / 8), 1_024)
-            let budget = size <= available ? .max : limit * estimate / size
+            let budget = size <= available ? .max : limit * estimate / max(size, 1)
             let (entries, isShortened) = turn.shorteningToolOutputs(toTokens: budget)
             var prompt = "Answer my last message from the tool results."
             if isShortened {
