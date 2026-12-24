@@ -6,6 +6,26 @@ import FoundationModelsToolsTestSupport
 import Testing
 @testable import FoundationModelsKit
 
+@Test("Only tool results that do not fit are shortened, and their list survives long IDs")
+func structuredResultsKeepTheirList() async throws {
+    let arguments = CalendarReadTool.Arguments(action: "query", daysAhead: 7)
+    for (count, fits) in [(30, true), (150, false)] {
+        let tool = CalendarReadTool(service: InMemoryCalendarService(events: makeEvents(count)))
+        let content = try #require(try await tool.call(arguments: arguments) as? GeneratedContent)
+        let output = Transcript.Entry.toolOutput(
+            .init(id: "1", toolName: tool.name, segments: [.structure(.init(source: tool.name, content: content))])
+        )
+
+        let (entries, isShortened) = [output].shorteningToolOutputs(toTokens: 5_120)
+
+        #expect(isShortened == !fits)
+        #expect((entries == [output]) == fits)
+        let text = try #require(entries.first?.textContentJoined() ?? content.jsonString)
+        #expect(text.contains("Appointment 0") && text.contains("Appointment 20"))
+        #expect(estimateTokens(from: text) <= 5_200)
+    }
+}
+
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Test(
     "A structured tool result that is too long is shortened after a context overflow",
@@ -13,16 +33,6 @@ import Testing
 )
 @MainActor
 func longStructuredResultIsShortened() async throws {
-    let events = (0..<150).map { index in
-        let start = Date.now.addingTimeInterval(3_600 + Double(index) * 1_800)
-        return CalendarEventRecord(
-            id: "event-\(index)",
-            title: "Appointment \(index)",
-            startDate: start,
-            endDate: start.addingTimeInterval(1_800),
-            calendarTitle: "Work"
-        )
-    }
     let engine = FoundationModelConversationEngine(
         configuration: FoundationModelConversationConfiguration(
             baseInstructions: "Use readCalendar for questions about the calendar.",
@@ -31,7 +41,7 @@ func longStructuredResultIsShortened() async throws {
             conversationUserLabel: "User:",
             conversationAssistantLabel: "Assistant:",
             continuationNote: "Continue.",
-            tools: [CalendarReadTool(service: InMemoryCalendarService(events: events))]
+            tools: [CalendarReadTool(service: InMemoryCalendarService(events: makeEvents(150)))]
         )
     )
     engine.conversationSummaryOverride = { _ in
@@ -50,6 +60,19 @@ func longStructuredResultIsShortened() async throws {
         return entry.textContentJoined()
     }
     #expect(outputs.count == 1)
-    #expect(outputs.allSatisfy { $0.contains("Appointment 0") && $0.hasSuffix("missing.]") })
+    #expect(outputs.allSatisfy { $0.contains("Appointment 0") && $0.contains("[The rest is missing.]") })
+}
+
+private func makeEvents(_ count: Int) -> [CalendarEventRecord] {
+    (0..<count).map { index in
+        let start = Date.now.addingTimeInterval(3_600 + Double(index) * 1_800)
+        return CalendarEventRecord(
+            id: "\(UUID().uuidString):\(UUID().uuidString)",
+            title: "Appointment \(index)",
+            startDate: start,
+            endDate: start.addingTimeInterval(1_800),
+            calendarTitle: "Work"
+        )
+    }
 }
 #endif

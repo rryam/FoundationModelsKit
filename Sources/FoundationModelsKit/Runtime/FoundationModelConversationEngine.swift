@@ -764,17 +764,13 @@ private extension FoundationModelConversationEngine {
     func continueToolTurn(_ turn: [Transcript.Entry]) -> String? {
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !turn.isEmpty {
-            let outputCount = turn.count { if case .toolOutput = $0 { true } else { false } }
-            let limit = max(summaryContextSize, 4_096) / 2 / max(outputCount, 1)
+            // Leaves room for the summary, the tool definitions and the answer.
+            let budget = max(summaryContextSize, 4_096) * 5 / 8
+            let (entries, isShortened) = turn.shorteningToolOutputs(toTokens: budget)
             var prompt = "Answer my last message from the tool results."
-            let entries = turn.map { entry -> Transcript.Entry in
-                guard case .toolOutput(let output) = entry,
-                      let text = output.segments.textAndJSON(), text.count > limit else { return entry }
-                prompt = "Answer my last message from the tool results. They were too long, so only the first part is "
-                    + "shown. Say that your answer covers only that part, and do not give totals."
-                let shortened = text.prefix(limit) + "… [The rest of this result is missing.]"
-                let segment = Transcript.Segment.text(.init(content: String(shortened)))
-                return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: [segment]))
+            if isShortened {
+                prompt += " They were too long, so only the first part is shown. "
+                    + "Say that your answer covers only that part, and do not count its items as the total."
             }
             session.transcript = Transcript(entries: Array(session.transcript) + entries)
             return prompt
