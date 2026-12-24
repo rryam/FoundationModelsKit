@@ -142,10 +142,18 @@ public struct CalendarMutationTool: Tool {
     @Guide(description: "Event title for creating or updating")
     public var title: String?
 
-    @Guide(description: "Start date in format YYYY-MM-DD HH:mm:ss")
+    @Guide(
+      description: """
+        Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
+        and the time: 'today 15:00', 'tomorrow 15:00', 'Friday 15:00' or 'day 2 15:00'. Do not work out the date
+        """)
     public var startDate: String?
 
-    @Guide(description: "End date in format YYYY-MM-DD HH:mm:ss")
+    @Guide(
+      description: """
+        End time as 'HH:mm', only if the person gave an end or a length. \
+        In the same form as startDate if it is on another day
+        """)
     public var endDate: String?
 
     @Guide(description: "Event location")
@@ -188,6 +196,8 @@ public struct CalendarMutationTool: Tool {
 
   private let service: any CalendarMutating
   private let executor: ToolMutationExecutor
+  /// Today, for days that the model passes on in words.
+  var now: @Sendable () -> Date = Date.init
 
   public init(
     service: any CalendarMutating,
@@ -260,7 +270,12 @@ public struct CalendarMutationTool: Tool {
   }
 
   public func call(arguments: Arguments) async throws -> GeneratedContent {
-    let execution = try await execute(arguments: arguments)
+    let execution: ToolMutationExecution<CalendarEventRecord>
+    do {
+      execution = try await execute(arguments: arguments)
+    } catch let error as ToolMutationOperationError {
+      return error.answer
+    }
     let event = execution.value
     let action = execution.receipt.request.action
 
@@ -280,6 +295,12 @@ public struct CalendarMutationTool: Tool {
   }
 
   private func prepare(_ arguments: Arguments) throws -> PreparedMutation {
+    let now = now()
+    let arguments = Arguments(
+      action: arguments.action, title: arguments.title.nonBlank, startDate: arguments.startDate.nonBlank,
+      endDate: arguments.endDate.nonBlank, location: arguments.location.nonBlank,
+      notes: arguments.notes.nonBlank, calendarName: arguments.calendarName.nonBlank,
+      eventId: arguments.eventId)
     switch arguments.action.lowercased() {
     case "create":
       guard let title = arguments.title?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -288,14 +309,15 @@ public struct CalendarMutationTool: Tool {
         throw CalendarToolError.missingTitle
       }
       guard let startDateText = arguments.startDate,
-        let startDate = ToolDateFormat().date(from: startDateText, requiresTime: true)
+        let startDate = try ToolDateFormat().date(
+          from: startDateText, relativeTo: now, requiresTime: true, questioningPast: true)
       else {
         throw CalendarToolError.invalidStartDate
       }
 
       let endDate: Date
       if let endDateText = arguments.endDate {
-        guard let parsed = ToolDateFormat().date(from: endDateText, requiresTime: true) else {
+        guard let parsed = try ToolDateFormat().endDate(from: endDateText, start: startDate, relativeTo: now) else {
           throw CalendarToolError.invalidEndDate
         }
         // The model repeats the start when the person gave no end.
@@ -327,8 +349,13 @@ public struct CalendarMutationTool: Tool {
       else {
         throw CalendarToolError.noChanges
       }
-      let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate)
-      let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate)
+      let format = ToolDateFormat()
+      let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) {
+        try format.date(from: $0, relativeTo: now, requiresTime: true)
+      }
+      let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate) {
+        try format.endDate(from: $0, start: startDate, relativeTo: now)
+      }
       if let startDate, let endDate, endDate < startDate {
         throw CalendarToolError.endBeforeStart
       }
@@ -349,10 +376,11 @@ public struct CalendarMutationTool: Tool {
 
   private func parseOptional(
     _ value: String?,
-    error: CalendarToolError
+    error: CalendarToolError,
+    parse: (String) throws -> Date?
   ) throws -> Date? {
     guard let value else { return nil }
-    guard let date = ToolDateFormat().date(from: value, requiresTime: true) else {
+    guard let date = try parse(value) else {
       throw error
     }
     return date
@@ -400,8 +428,8 @@ public struct CalendarMutationTool: Tool {
       toolName: name,
       action: "create",
       summary: "Create calendar event '\(draft.title)' from "
-        + "\(ToolDateFormat().string(from: draft.startDate)) to "
-        + ToolDateFormat().string(from: draft.endDate),
+        + "\(ToolDateFormat().confirmationString(from: draft.startDate)) to "
+        + ToolDateFormat().confirmationString(from: draft.endDate),
       details: mutationDetails(for: draft, calendar: calendar)
     )
   }
@@ -415,7 +443,7 @@ public struct CalendarMutationTool: Tool {
       [
         ToolMutationDetail(label: "Event", value: $0.title),
         ToolMutationDetail(
-          label: "Current Start", value: ToolDateFormat().string(from: $0.startDate)),
+          label: "Current Start", value: ToolDateFormat().confirmationString(from: $0.startDate)),
         ToolMutationDetail(label: "Calendar", value: $0.calendarTitle)
       ]
     }
@@ -465,11 +493,11 @@ public struct CalendarMutationTool: Tool {
       ToolMutationDetail(label: "Title", value: draft.title),
       ToolMutationDetail(
         label: "Start",
-        value: ToolDateFormat().string(from: draft.startDate)
+        value: ToolDateFormat().confirmationString(from: draft.startDate)
       ),
       ToolMutationDetail(
         label: "End",
-        value: ToolDateFormat().string(from: draft.endDate)
+        value: ToolDateFormat().confirmationString(from: draft.endDate)
       ),
       optionalDetail(label: "Location", value: draft.location),
       optionalDetail(label: "Notes", value: draft.notes),
@@ -481,10 +509,10 @@ public struct CalendarMutationTool: Tool {
     [
       optionalDetail(label: "Title", value: changes.title),
       changes.startDate.map {
-        ToolMutationDetail(label: "Start", value: ToolDateFormat().string(from: $0))
+        ToolMutationDetail(label: "Start", value: ToolDateFormat().confirmationString(from: $0))
       },
       changes.endDate.map {
-        ToolMutationDetail(label: "End", value: ToolDateFormat().string(from: $0))
+        ToolMutationDetail(label: "End", value: ToolDateFormat().confirmationString(from: $0))
       },
       optionalDetail(label: "Location", value: changes.location),
       optionalDetail(label: "Notes", value: changes.notes)

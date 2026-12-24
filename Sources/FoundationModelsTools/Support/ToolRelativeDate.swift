@@ -1,0 +1,132 @@
+import Foundation
+import FoundationModels
+import Synchronization
+
+extension ToolMutationOperationError {
+  /// Hands an unlikely date back to the model. A thrown error would end the response, and the model
+  /// could not correct the date.
+  var answer: GeneratedContent {
+    GeneratedContent(properties: ["status": "failed", "message": failureDescription])
+  }
+}
+
+/// Days that the model passes on in words, so that code and not the model works out the date.
+extension ToolDateFormat {
+  /// Parses what `date(from:requiresTime:)` does, and a day in words such as `tomorrow 15:00`,
+  /// `Friday 15:00`, `last Friday 15:00`, `day 2 15:00`, `January 15 15:00` or `January 15, 2027 15:00`.
+  ///
+  /// A weekday, day of the month or date without a year is the first one that is not over at `now`.
+  /// With `next` it is the first one after today, with `last` the latest one before today.
+  /// Throws when that is more than ten months away: the day has more likely just passed.
+  /// With `questioningPast`, a full date before today also throws, until it is sent a second time.
+  func date(
+    from text: String, relativeTo now: Date, requiresTime: Bool = false, questioningPast: Bool = false
+  ) throws -> Date? {
+    func questioned(_ date: Date?) throws -> Date? {
+      guard questioningPast, let date, date < calendar.startOfDay(for: now), Self.isNewPastDate(date) else {
+        return date
+      }
+      throw unlikely(
+        "'\(text)' is in the past. Use one of the coming days, or send the same date again if the person means it.",
+        now: now)
+    }
+    if let date = date(from: text, requiresTime: requiresTime) { return try questioned(date) }
+
+    let pattern = /(.+?)(?:,? (?:at )?(\d{1,2}:\d{2}(?::\d{2})?))?/
+    guard
+      let match = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .wholeMatch(of: pattern),
+      let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: now)
+    else {
+      return nil
+    }
+
+    func moment(_ day: String) -> Date? {
+      date(from: day + (match.2.map { " \($0)" } ?? ""), requiresTime: requiresTime)
+    }
+    func moment(_ offset: Int) -> Date? {
+      calendar.date(byAdding: .day, value: offset, to: noon).flatMap { moment(dayString(from: $0)) }
+    }
+    var words = match.1.split { " ,.".contains($0) }.map(String.init).filter { $0 != "de" }
+    guard !words.isEmpty else { return nil }
+    switch words {
+    case ["yesterday"]: return moment(-1)
+    case ["today"]: return moment(0)
+    case ["tomorrow"]: return moment(1)
+    default: break
+    }
+
+    if words.count == 3, let year = words.last, year.count == 4,
+      let wanted = dayComponents(words.dropLast()), let month = wanted.month, let day = wanted.day {
+      return try questioned(moment("\(year)-\(month)-\(day)"))
+    }
+    let direction = ["this", "next", "last"].contains(words[0]) ? words.removeFirst() : "this"
+    guard let wanted = dayComponents(words) else { return nil }
+    // Eight years reach the next February 29 in any case.
+    let offsets = (1...2_922).lazy.map { direction == "last" ? -$0 : $0 }
+    func isWanted(_ offset: Int) -> Bool {
+      calendar.date(byAdding: .day, value: offset, to: noon).map {
+        calendar.date($0, matchesComponents: wanted)
+      } ?? false
+    }
+    if direction == "this", isWanted(0), let date = moment(0), match.2 == nil || date >= now {
+      return date
+    }
+    guard let offset = offsets.first(where: isWanted) else { return nil }
+    guard offset <= 300 else {
+      throw unlikely(
+        "'\(text)' is not in the next ten months. Give the year, or use one of the coming days.", now: now)
+    }
+    return moment(offset)
+  }
+
+  /// Parses what `date(from:relativeTo:requiresTime:)` does, and a time on the day of `start`.
+  /// A time up to twelve hours before the start is one after midnight.
+  func endDate(from text: String, start: Date?, relativeTo now: Date) throws -> Date? {
+    guard let start, text.wholeMatch(of: /\s*\d{1,2}:\d{2}(:\d{2})?\s*/) != nil else {
+      return try date(from: text, relativeTo: now, requiresTime: true)
+    }
+    let time = text.trimmingCharacters(in: .whitespaces)
+    guard let end = date(from: "\(dayString(from: start)) \(time)") else { return nil }
+    guard start.timeIntervalSince(end) > 43_200 else { return end }
+    return calendar.date(byAdding: .day, value: 1, to: start).flatMap {
+      date(from: "\(dayString(from: $0)) \(time)")
+    }
+  }
+
+  private static let questionedPastDates = Mutex<Set<Date>>([])
+
+  /// Forgets a date that is sent a second time, so that a later request is questioned again.
+  private static func isNewPastDate(_ date: Date) -> Bool {
+    questionedPastDates.withLock { $0.remove(date) == nil && $0.insert(date).inserted }
+  }
+
+  private func unlikely(_ message: String, now: Date) -> ToolMutationOperationError {
+    let days = (0..<14).compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
+      .map(formatter("EEEE yyyy-MM-dd").string)
+    return ToolMutationOperationError(
+      failureDescription: "\(message) Nothing was changed. Today is \(days.joined(separator: ", ")).",
+      commitState: .notAttempted)
+  }
+
+  /// `friday`, `day 2`, `january 15` or `15 january`, also with the names in the person's language
+  private func dayComponents(_ words: [String]) -> DateComponents? {
+    let english = formatter(""), local = formatter("")
+    local.locale = locale
+    func index(of word: String, _ symbols: KeyPath<DateFormatter, [String]?>) -> Int? {
+      [english, local].lazy.compactMap {
+        $0[keyPath: symbols]?.firstIndex { $0.lowercased() == word }
+      }.first
+    }
+    if words.count == 1 {
+      return index(of: words[0], \.weekdaySymbols).map { DateComponents(weekday: $0 + 1) }
+    }
+    guard words.count == 2, let day = words.lazy.compactMap({ Int($0) }).first,
+      let word = words.first(where: { Int($0) == nil })
+    else {
+      return nil
+    }
+    if word == "day" { return DateComponents(day: day) }
+    return index(of: word, \.monthSymbols).map { DateComponents(month: $0 + 1, day: day) }
+  }
+}

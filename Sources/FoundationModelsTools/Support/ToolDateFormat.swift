@@ -3,9 +3,12 @@ import Foundation
 /// The fixed Gregorian dates that tools exchange with the model, whatever the device's locale and calendar.
 struct ToolDateFormat: Sendable {
   let timeZone: TimeZone
+  /// The language of the day and month names that `date(from:relativeTo:)` reads besides English.
+  let locale: Locale
 
-  init(timeZone: TimeZone = .current) {
+  init(timeZone: TimeZone = .current, locale: Locale = .current) {
     self.timeZone = timeZone
+    self.locale = locale
   }
 
   var calendar: Calendar {
@@ -53,6 +56,11 @@ struct ToolDateFormat: Sendable {
   /// `YYYY-MM-DD HH:mm:ss`
   func string(from date: Date) -> String {
     formatter("yyyy-MM-dd HH:mm:ss").string(from: date)
+  }
+
+  /// `Friday, YYYY-MM-DD HH:mm:ss`, so that the person who confirms can notice a wrong day.
+  func confirmationString(from date: Date) -> String {
+    formatter("EEEE, yyyy-MM-dd HH:mm:ss").string(from: date)
   }
 
   /// `YYYY-MM-DD`

@@ -109,7 +109,12 @@ public struct RemindersMutationTool: Tool {
     @Guide(description: "Reminder notes")
     public var notes: String?
 
-    @Guide(description: "Due date in format YYYY-MM-DD HH:mm:ss, or 'none' when updating")
+    @Guide(
+      description: """
+        Due date as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
+        and the time: 'today 15:00', 'tomorrow 15:00', 'Friday 15:00' or 'day 2 15:00'. Do not work out the date. \
+        'none' removes it when updating
+        """)
     public var dueDate: String?
 
     @Guide(description: "Priority: 'none', 'low', 'medium', or 'high'")
@@ -240,7 +245,12 @@ public struct RemindersMutationTool: Tool {
   }
 
   public func call(arguments: Arguments) async throws -> GeneratedContent {
-    let execution = try await execute(arguments: arguments)
+    let execution: ToolMutationExecution<ReminderRecord>
+    do {
+      execution = try await execute(arguments: arguments)
+    } catch let error as ToolMutationOperationError {
+      return error.answer
+    }
     let reminder = execution.value
     let action = execution.receipt.request.action
 
@@ -260,6 +270,10 @@ public struct RemindersMutationTool: Tool {
   }
 
   private func prepare(_ arguments: Arguments) throws -> PreparedMutation {
+    let arguments = Arguments(
+      action: arguments.action, title: arguments.title.nonBlank, notes: arguments.notes.nonBlank,
+      dueDate: arguments.dueDate.nonBlank, priority: arguments.priority.nonBlank,
+      listName: arguments.listName.nonBlank, reminderId: arguments.reminderId)
     switch arguments.action.lowercased() {
     case "create":
       guard let title = arguments.title?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -271,7 +285,7 @@ public struct RemindersMutationTool: Tool {
         ReminderDraft(
           title: title,
           notes: arguments.notes,
-          dueDate: try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate),
+          dueDate: try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate, relativeTo: now()),
           priority: try priority(from: arguments.priority) ?? .none,
           listName: arguments.listName
         )
@@ -289,7 +303,7 @@ public struct RemindersMutationTool: Tool {
       let dueDate =
         clearDueDate
         ? nil
-        : try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate)
+        : try RemindersToolDateFormatter.optionalDate(from: arguments.dueDate, relativeTo: now())
       return .update(
         id: try reminderID(from: arguments),
         changes: ReminderChanges(
@@ -421,7 +435,7 @@ public struct RemindersMutationTool: Tool {
       ToolMutationDetail(label: "Reminder", value: reminder.title),
       ToolMutationDetail(label: "List", value: reminder.listName),
       reminder.dueDate.map {
-        ToolMutationDetail(label: "Current Due", value: ToolDateFormat().string(from: $0))
+        ToolMutationDetail(label: "Current Due", value: ToolDateFormat().confirmationString(from: $0))
       }
     ].compactMap { $0 }
   }
@@ -431,7 +445,7 @@ public struct RemindersMutationTool: Tool {
       ToolMutationDetail(label: "Title", value: draft.title),
       optionalDetail(label: "Notes", value: draft.notes),
       draft.dueDate.map {
-        ToolMutationDetail(label: "Due", value: RemindersToolDateFormatter.string(from: $0))
+        ToolMutationDetail(label: "Due", value: ToolDateFormat().confirmationString(from: $0))
       },
       ToolMutationDetail(label: "Priority", value: draft.priority.rawValue),
       optionalDetail(label: "List", value: list)
@@ -445,7 +459,7 @@ public struct RemindersMutationTool: Tool {
       changes.clearDueDate
         ? ToolMutationDetail(label: "Due", value: "none")
         : changes.dueDate.map {
-          ToolMutationDetail(label: "Due", value: RemindersToolDateFormatter.string(from: $0))
+          ToolMutationDetail(label: "Due", value: ToolDateFormat().confirmationString(from: $0))
         },
       changes.priority.map {
         ToolMutationDetail(label: "Priority", value: $0.rawValue)
@@ -616,23 +630,24 @@ public enum RemindersToolError: Error, LocalizedError, Sendable {
 }
 
 private enum RemindersToolDateFormatter {
-  static func optionalDate(from value: String?) throws -> Date? {
+  static func optionalDate(from value: String?, relativeTo now: Date) throws -> Date? {
     guard let value else { return nil }
     if value.lowercased() == "none" {
       return nil
     }
-    guard let date = date(from: value) else {
+    guard let date = try date(from: value, relativeTo: now) else {
       throw RemindersToolError.invalidDueDate
     }
     return date
   }
 
-  static func date(from value: String) -> Date? {
+  static func date(from value: String, relativeTo now: Date) throws -> Date? {
     var text = value
     if let match = value.wholeMatch(of: /(\d{1,2})\/(\d{1,2})\/(\d{4})( .*)?/) {
       text = "\(match.3)-\(match.1)-\(match.2)\(match.4 ?? "")"
     }
-    return ToolDateFormat().date(from: text) ?? ISO8601DateFormatter().date(from: value)
+    return try ToolDateFormat().date(from: text, relativeTo: now, questioningPast: true)
+      ?? ISO8601DateFormatter().date(from: value)
   }
 
   static func string(from date: Date?) -> String {

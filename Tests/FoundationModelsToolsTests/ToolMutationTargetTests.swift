@@ -209,7 +209,7 @@ struct ToolMutationTargetTests {
     #expect(request.summary == "Update calendar event 'Standup'")
     #expect(
       request.details.contains(
-        ToolMutationDetail(label: "Current Start", value: ToolDateFormat().string(from: start + week))))
+        ToolMutationDetail(label: "Current Start", value: ToolDateFormat().confirmationString(from: start + week))))
   }
 
   @Test(
@@ -230,8 +230,8 @@ struct ToolMutationTargetTests {
     #expect(execution.value.startDate == event.startDate + offset)
     #expect(execution.value.endDate == event.endDate + offset)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "Start", value: format.string(from: event.startDate + offset))))
-    #expect(details.contains(.init(label: "End", value: format.string(from: event.endDate + offset))))
+    #expect(details.contains(.init(label: "Start", value: format.confirmationString(from: event.startDate + offset))))
+    #expect(details.contains(.init(label: "End", value: format.confirmationString(from: event.endDate + offset))))
   }
 
   @Test(
@@ -252,7 +252,30 @@ struct ToolMutationTargetTests {
     let end = start + week + expected
     #expect(execution.value.endDate == end)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "End", value: ToolDateFormat().string(from: end))))
+    #expect(details.contains(.init(label: "End", value: ToolDateFormat().confirmationString(from: end))))
+  }
+
+  @Test("A day in words is written and confirmed with its weekday, and blank arguments are not given")
+  func dayInWordsIsConfirmed() async throws {
+    let now = try #require(ToolDateFormat().date(from: "2026-12-24 10:00"))
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    var calendar = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
+    calendar.now = { now }
+    let reminders = RemindersMutationTool(
+      service: InMemoryRemindersService(), confirmation: confirmer, now: { now })
+
+    let event = try await calendar.execute(
+      arguments: .init(action: "create", title: "Dentist", startDate: "Monday 15:00", endDate: "", location: " "))
+    let reminder = try await reminders.execute(
+      arguments: .init(action: "create", title: "Milk", dueDate: "tomorrow 18:00"))
+
+    #expect(event.value.startDate == ToolDateFormat().date(from: "2026-12-28 15:00"))
+    #expect(event.value.endDate == ToolDateFormat().date(from: "2026-12-28 16:00"))
+    #expect(event.value.location == nil)
+    #expect(reminder.value.dueDate == ToolDateFormat().date(from: "2026-12-25 18:00"))
+    let details = await confirmer.requests().map(\.details)
+    #expect(details.first?.contains(.init(label: "Start", value: "Monday, 2026-12-28 15:00:00")) == true)
+    #expect(details.last?.contains(.init(label: "Due", value: "Friday, 2026-12-25 18:00:00")) == true)
   }
 
   @Test("A new event whose end equals its start lasts one hour")
