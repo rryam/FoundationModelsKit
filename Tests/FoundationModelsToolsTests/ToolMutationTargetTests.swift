@@ -139,6 +139,30 @@ struct ToolMutationTargetTests {
     #expect(await confirmer.requests().count == 2)
   }
 
+  @Test(
+    "A default name on an update is a move only when the item is elsewhere",
+    arguments: ["Work", "Home"], ["default", "null"])
+  func defaultNameIsMove(current: String, name: String) async {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let service = NamedLists(current: current)
+    let isMove = current == "Work" && name == "default"
+
+    let eventFailure = await failure {
+      _ = try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
+        arguments: .init(action: "update", title: "New", calendarName: name, eventId: "event"))
+    }
+    let reminderFailure = await failure {
+      _ = try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
+        arguments: .init(action: "update", title: "New", listName: name, reminderId: "reminder"))
+    }
+
+    for failure in [eventFailure, reminderFailure] {
+      #expect((failure?.receipt.message.contains("cannot move") == true) == isMove)
+      #expect((failure == nil) == !isMove)
+    }
+    #expect(await confirmer.requests().count == (isMove ? 0 : 2))
+  }
+
   @Test("An exact name wins over a different capitalization")
   func matchesNames() throws {
     let lists = [list("1", "WORK"), list("2", "Work")]
@@ -300,6 +324,17 @@ struct ToolMutationTargetTests {
     #expect(await confirmer.requests().first?.summary == "Delete reminder 'reminder-1'")
   }
 
+  private func failure(
+    _ body: () async throws -> Void
+  ) async -> ToolMutationExecutionError? {
+    do {
+      try await body()
+      return nil
+    } catch {
+      return error as? ToolMutationExecutionError
+    }
+  }
+
   private func updateTools(
     _ confirmer: ScriptedToolMutationConfirmer
   ) -> (CalendarMutationTool, RemindersMutationTool) {
@@ -340,8 +375,10 @@ struct ToolMutationTargetTests {
 }
 
 /// Resolves names the way the EventKit services do. "Home" is the default list.
-private struct NamedLists: CalendarMutating, RemindersMutating {
+private struct NamedLists: CalendarReading, CalendarMutating, RemindersReading, RemindersMutating {
   var hasAccess = true
+  /// Where the existing event and reminder are.
+  var current = "Home"
 
   private func title(_ name: String?, kind: String) throws -> String {
     let titles = ["Home", "Work"]
@@ -358,7 +395,14 @@ private struct NamedLists: CalendarMutating, RemindersMutating {
       calendarTitle: try title(draft.calendarName, kind: "calendar"))
   }
   func updateCalendarEvent(id: String, changes: CalendarEventChanges) async throws
-    -> CalendarEventRecord? { nil }
+    -> CalendarEventRecord? { try await calendarEvent(id: id) }
+  func requestCalendarReadAccess() async throws -> Bool { hasAccess }
+  func calendarEvents(from startDate: Date, to endDate: Date) async throws -> [CalendarEventRecord] { [] }
+  func calendarEvent(id: String) async throws -> CalendarEventRecord? {
+    let start = FoundationModelsToolsFixtures.date
+    return CalendarEventRecord(
+      id: id, title: "Dentist", startDate: start, endDate: start + 900, calendarTitle: current)
+  }
 
   func requestRemindersMutationAccess() async throws -> Bool { hasAccess }
   func listTitle(forName name: String?) async throws -> String? { try title(name, kind: "reminder list") }
@@ -367,7 +411,14 @@ private struct NamedLists: CalendarMutating, RemindersMutating {
       id: "reminder", title: draft.title, listName: try title(draft.listName, kind: "reminder list"))
   }
   func completeReminder(id: String, at date: Date) async throws -> ReminderRecord? { nil }
-  func updateReminder(id: String, changes: ReminderChanges) async throws -> ReminderRecord? { nil }
+  func updateReminder(id: String, changes: ReminderChanges) async throws -> ReminderRecord? {
+    try await reminder(id: id)
+  }
+  func requestRemindersReadAccess() async throws -> Bool { hasAccess }
+  func reminders(matching filter: ReminderQueryFilter, now: Date) async throws -> [ReminderRecord] { [] }
+  func reminder(id: String) async throws -> ReminderRecord? {
+    ReminderRecord(id: id, title: "Milk", listName: current)
+  }
   func deleteReminder(id: String) async throws -> ReminderRecord? { nil }
 }
 

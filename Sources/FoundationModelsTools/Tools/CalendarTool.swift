@@ -442,8 +442,9 @@ public struct CalendarMutationTool: Tool {
       guard event.occurrenceDate == nil || CalendarEventReference(id).occurrenceDate != nil else {
         throw CalendarEventReference.missingOccurrence
       }
-      try NamedListMatch.rejectMove(
-        of: "an event", from: event.calendarTitle, to: calendarName, kind: "calendar")
+      try await NamedListMatch.rejectMove(
+        of: "an event", from: event.calendarTitle, to: calendarName, kind: "calendar"
+      ) { try await service.calendarTitle(forName: nil) }
       return event
     } catch {
       throw executor.failure(
