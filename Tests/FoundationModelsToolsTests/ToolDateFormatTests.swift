@@ -69,13 +69,15 @@ struct ToolDateFormatTests {
     #expect(try format.date(from: "last December 2 15:00", relativeTo: now) == format.date(from: "2026-12-02 15:00"))
   }
 
-  @Test("A full date in the past is questioned once and accepted when it is sent again")
-  func pastDateIsQuestioned() async throws {
+  @Test(
+    "A past date is questioned once and accepted when it is sent again",
+    arguments: ["January 15, 2021 15:00", "yesterday 15:00"])
+  func pastDateIsQuestioned(text: String) async throws {
     let service = InMemoryCalendarService()
     let confirmer = ScriptedToolMutationConfirmer(.approve)
     let tool = CalendarMutationTool(service: service, confirmation: confirmer)
     let arguments = CalendarMutationTool.Arguments(
-      action: "create", title: "Dentist", startDate: "January 15, 2021 15:00")
+      action: "create", title: "Dentist", startDate: text)
 
     let first = try await tool.call(arguments: arguments)
     #expect(try first.value(String.self, forProperty: "status") == "failed")

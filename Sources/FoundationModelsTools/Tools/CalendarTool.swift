@@ -145,7 +145,8 @@ public struct CalendarMutationTool: Tool {
     @Guide(
       description: """
         Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
-        and the time: 'today 15:00', 'tomorrow 15:00', 'Friday 15:00' or 'day 2 15:00'. Do not work out the date
+        and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00' \
+        or 'day 2 15:00'. Do not work out the date
         """)
     public var startDate: String?
 

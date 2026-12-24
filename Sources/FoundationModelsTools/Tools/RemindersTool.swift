@@ -113,7 +113,8 @@ public struct RemindersMutationTool: Tool {
     @Guide(
       description: """
         Due date as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
-        and the time: 'today 15:00', 'tomorrow 15:00', 'Friday 15:00' or 'day 2 15:00'. Do not work out the date. \
+        and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00', \
+        'next Monday 15:00' or 'day 2 15:00'. Do not work out the date. \
         'none' removes it when updating
         """)
     public var dueDate: String?
@@ -296,6 +297,14 @@ public struct RemindersMutationTool: Tool {
         )
       )
     case "complete":
+      // The model picks this for some new reminders. Thrown, the error would end the response.
+      if arguments.reminderId.nonBlank == nil, arguments.title != nil, arguments.dueDate != nil {
+        throw ToolMutationOperationError(
+          failureDescription: """
+            Nothing was saved yet. 'complete' needs the ID of an existing reminder. \
+            To make a new reminder, call this tool again with exactly the same arguments and the action 'create'.
+            """, commitState: .notAttempted)
+      }
       return .complete(id: try reminderID(from: arguments))
     case "update":
       guard

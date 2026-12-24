@@ -395,6 +395,19 @@ struct ToolMutationTargetTests {
     #expect(request.details.contains(ToolMutationDetail(label: "List", value: "Work")))
   }
 
+  @Test("Completing a new reminder is handed back and saves nothing")
+  func completeWithoutIdentifier() async throws {
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let tool = RemindersMutationTool(service: InMemoryRemindersService(), confirmation: confirmer)
+
+    let answer = try await tool.call(
+      arguments: .init(action: "complete", title: "Milk", dueDate: "tomorrow 15:00"))
+
+    #expect(try answer.value(String.self, forProperty: "status") == "failed")
+    #expect(try answer.value(String.self, forProperty: "message").contains("'create'"))
+    #expect(await confirmer.requests().isEmpty)
+  }
+
   @Test("A service that cannot read still gets a confirmation with the identifier")
   func mutationOnlyServiceShowsIdentifier() async throws {
     let confirmer = ScriptedToolMutationConfirmer(.deny())

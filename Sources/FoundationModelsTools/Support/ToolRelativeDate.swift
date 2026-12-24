@@ -28,7 +28,7 @@ extension ToolDateFormat {
   /// A weekday, day of the month or date without a year is the first one that is not over at `now`.
   /// With `next` it is the first one after today, with `last` the latest one before today.
   /// Throws when that is more than ten months away: the day has more likely just passed.
-  /// With `questioned`, a full date before today also throws, until it is sent a second time.
+  /// With `questioned`, `yesterday` or a full date before today also throws, until it is sent a second time.
   func date(
     from text: String, relativeTo now: Date, requiresTime: Bool = false, questioned: QuestionedDates? = nil
   ) throws -> Date? {
@@ -62,7 +62,7 @@ extension ToolDateFormat {
     var words = match.1.split { " ,.".contains($0) }.map(String.init).filter { $0 != "de" }
     guard !words.isEmpty else { return nil }
     switch words {
-    case ["yesterday"]: return moment(-1)
+    case ["yesterday"]: return try question(moment(-1))
     case ["today"]: return moment(0)
     case ["tomorrow"]: return moment(1)
     case ["day", "after", "tomorrow"]: return moment(2)
