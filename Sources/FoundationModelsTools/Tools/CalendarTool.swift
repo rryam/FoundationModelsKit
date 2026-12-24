@@ -205,7 +205,8 @@ public struct CalendarMutationTool: Tool {
   public func execute(
     arguments: Arguments
   ) async throws -> ToolMutationExecution<CalendarEventRecord> {
-    let (prepared, request) = try await confirmable(try prepare(arguments))
+    let (prepared, request) = try await confirmable(
+      try prepare(arguments), calendarName: arguments.calendarName)
     let service = service
 
     return try await executor.execute(
@@ -321,7 +322,7 @@ public struct CalendarMutationTool: Tool {
       }
       guard
         arguments.title != nil || arguments.startDate != nil || arguments.endDate != nil
-          || arguments.location != nil || arguments.notes != nil
+          || arguments.location != nil || arguments.notes != nil || arguments.calendarName != nil
       else {
         throw CalendarToolError.noChanges
       }
@@ -358,7 +359,8 @@ public struct CalendarMutationTool: Tool {
 
   /// The mutation with everything it will write, and the request that shows it to the person.
   private func confirmable(
-    _ mutation: PreparedMutation
+    _ mutation: PreparedMutation,
+    calendarName: String?
   ) async throws -> (PreparedMutation, ToolMutationRequest) {
     switch mutation {
     case .create(let draft):
@@ -374,7 +376,8 @@ public struct CalendarMutationTool: Tool {
         )
       }
     case .update(let id, let requested):
-      let event = try await currentEvent(id: id, changes: requested)
+      let event = try await currentEvent(id: id, changes: requested, calendarName: calendarName)
+      guard requested != CalendarEventChanges() else { throw CalendarToolError.noChanges }
       let changes = event.map {
         requested.keepingLength(from: $0.startDate, to: $0.endDate, isAllDay: $0.isAllDay)
       } ?? requested
@@ -426,7 +429,8 @@ public struct CalendarMutationTool: Tool {
   /// The event an update will change, or `nil` when the injected service cannot read events.
   private func currentEvent(
     id: String,
-    changes: CalendarEventChanges
+    changes: CalendarEventChanges,
+    calendarName: String?
   ) async throws -> CalendarEventRecord? {
     guard let reader = service as? any CalendarReading else { return nil }
     do {
@@ -438,6 +442,8 @@ public struct CalendarMutationTool: Tool {
       guard event.occurrenceDate == nil || CalendarEventReference(id).occurrenceDate != nil else {
         throw CalendarEventReference.missingOccurrence
       }
+      try NamedListMatch.rejectMove(
+        of: "an event", from: event.calendarTitle, to: calendarName, kind: "calendar")
       return event
     } catch {
       throw executor.failure(
