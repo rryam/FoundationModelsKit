@@ -159,6 +159,13 @@ public protocol CalendarMutating: Sendable {
   func createCalendarEvent(_ draft: CalendarEventDraft) async throws -> CalendarEventRecord
   func updateCalendarEvent(id: String, changes: CalendarEventChanges) async throws
     -> CalendarEventRecord?
+  /// The title of the calendar that a new event with this calendar name would go to, or `nil` when
+  /// the service cannot tell. Throws when there is none, so that nobody is asked to approve it.
+  func calendarTitle(forName name: String?) async throws -> String?
+}
+
+extension CalendarMutating {
+  public func calendarTitle(forName name: String?) async throws -> String? { nil }
 }
 
 public actor EventKitCalendarService: CalendarReading, CalendarMutating {
@@ -309,7 +316,11 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     return nil
   }
 
-  private func calendar(named name: String?) throws -> EKCalendar? {
+  public func calendarTitle(forName name: String?) throws -> String? {
+    try calendar(named: name).title
+  }
+
+  private func calendar(named name: String?) throws -> EKCalendar {
     let calendars = eventStore.calendars(for: .event)
     let defaultCalendar = eventStore.defaultCalendarForNewEvents
     let id = try NamedListMatch.id(
@@ -318,8 +329,9 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
       defaultID: defaultCalendar?.calendarIdentifier,
       kind: "calendar"
     )
-    guard let id else { return defaultCalendar }
-    return calendars.first { $0.calendarIdentifier == id }
+    let calendar = id == nil ? defaultCalendar : calendars.first { $0.calendarIdentifier == id }
+    guard let calendar else { throw NamedListMatch.missingDefault(kind: "calendar") }
+    return calendar
   }
 
   private static func record(_ event: EKEvent, identifier: String? = nil) -> CalendarEventRecord {

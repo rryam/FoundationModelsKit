@@ -1,7 +1,8 @@
 import Foundation
-import FoundationModelsTools
 import FoundationModelsToolsTestSupport
 import Testing
+
+@testable import FoundationModelsTools
 
 @Suite("Tool Mutation Safety")
 struct ToolMutationSafetyTests {
@@ -180,13 +181,26 @@ struct ToolMutationSafetyTests {
 
     let denying = ToolMutationConfirmationHandler { _ in .denied(reason: "No") }
     do {
-      _ = try await ContactsTool(confirmation: denying).call(arguments: arguments)
+      _ = try await ContactsTool(confirmation: denying, isAccessRefused: { false }).call(arguments: arguments)
       Issue.record("Expected the denied creation to throw")
     } catch let error as ToolMutationExecutionError {
       #expect(error.receipt.status == .denied)
       #expect(error.receipt.commitState == .notAttempted)
       #expect(error.receipt.request.details.first?.value == "Alex")
     }
+  }
+
+  @Test("Refused Contacts access fails before confirmation")
+  func refusedContactsAccessIsNotConfirmed() async throws {
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let tool = ContactsTool(confirmation: confirmer, isAccessRefused: { true })
+
+    let error = await #expect(throws: ToolMutationExecutionError.self) {
+      try await tool.call(arguments: .init(action: "create", firstName: "Alex"))
+    }
+
+    #expect(error?.receipt.commitState == .notAttempted)
+    #expect(await confirmer.requests().isEmpty)
   }
 
   @Test("Denied Reminder deletion is marked destructive and never executes")

@@ -154,7 +154,7 @@ public struct CalendarMutationTool: Tool {
     @Guide(description: "Event notes")
     public var notes: String?
 
-    @Guide(description: "Calendar name; the default calendar is used when omitted")
+    @Guide(description: "Calendar name, only if the person named one; leave it out for the default calendar")
     public var calendarName: String?
 
     @Guide(description: "Event identifier for the update action")
@@ -362,25 +362,43 @@ public struct CalendarMutationTool: Tool {
   ) async throws -> (PreparedMutation, ToolMutationRequest) {
     switch mutation {
     case .create(let draft):
-      let request = ToolMutationRequest(
-        toolName: name,
-        action: "create",
-        summary: "Create calendar event '\(draft.title)' from "
-          + "\(ToolDateFormat().string(from: draft.startDate)) to "
-          + ToolDateFormat().string(from: draft.endDate),
-        details: mutationDetails(for: draft)
-      )
-      return (mutation, request)
+      do {
+        try await Self.authorize(service)
+        let calendar = try await service.calendarTitle(forName: draft.calendarName)
+        return (mutation, createRequest(draft, calendar: calendar ?? draft.calendarName))
+      } catch {
+        throw executor.failure(
+          request: createRequest(draft, calendar: draft.calendarName),
+          message: error.localizedDescription,
+          commitState: .notAttempted
+        )
+      }
     case .update(let id, let requested):
       let event = try await currentEvent(id: id, changes: requested)
       let changes = event.map {
         requested.keepingLength(from: $0.startDate, to: $0.endDate, isAllDay: $0.isAllDay)
       } ?? requested
-      return (
-        .update(id: id, changes: changes),
-        updateRequest(id: id, changes: changes, event: event)
-      )
+      let request = updateRequest(id: id, changes: changes, event: event)
+      if let event, (changes.endDate ?? event.endDate) < (changes.startDate ?? event.startDate) {
+        throw executor.failure(
+          request: request,
+          message: CalendarToolError.endBeforeStart.localizedDescription,
+          commitState: .notAttempted
+        )
+      }
+      return (.update(id: id, changes: changes), request)
     }
+  }
+
+  private func createRequest(_ draft: CalendarEventDraft, calendar: String?) -> ToolMutationRequest {
+    ToolMutationRequest(
+      toolName: name,
+      action: "create",
+      summary: "Create calendar event '\(draft.title)' from "
+        + "\(ToolDateFormat().string(from: draft.startDate)) to "
+        + ToolDateFormat().string(from: draft.endDate),
+      details: mutationDetails(for: draft, calendar: calendar)
+    )
   }
 
   private func updateRequest(
@@ -430,7 +448,10 @@ public struct CalendarMutationTool: Tool {
     }
   }
 
-  private func mutationDetails(for draft: CalendarEventDraft) -> [ToolMutationDetail] {
+  private func mutationDetails(
+    for draft: CalendarEventDraft,
+    calendar: String?
+  ) -> [ToolMutationDetail] {
     [
       ToolMutationDetail(label: "Title", value: draft.title),
       ToolMutationDetail(
@@ -443,7 +464,7 @@ public struct CalendarMutationTool: Tool {
       ),
       optionalDetail(label: "Location", value: draft.location),
       optionalDetail(label: "Notes", value: draft.notes),
-      optionalDetail(label: "Calendar", value: draft.calendarName)
+      optionalDetail(label: "Calendar", value: calendar)
     ].compactMap { $0 }
   }
 
@@ -486,7 +507,7 @@ public struct CalendarTool: Tool {
     @Guide(description: "End date in format YYYY-MM-DD HH:mm:ss") public var endDate: String?
     @Guide(description: "Event location") public var location: String?
     @Guide(description: "Event notes") public var notes: String?
-    @Guide(description: "Calendar name") public var calendarName: String?
+    @Guide(description: "Calendar name, only if the person named one") public var calendarName: String?
     @Guide(description: "Number of upcoming days to query") public var daysAhead: Int?
     @Guide(description: "Event identifier") public var eventId: String?
 
