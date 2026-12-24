@@ -24,6 +24,75 @@ struct ToolMutationTargetTests {
     #expect(try match("  ", [list("1", "Home")]) == nil)
   }
 
+  @Test(
+    "A name that means the default list is no name",
+    arguments: [
+      "default", "Default Calendar", "none", "Standard", "Standardkalender",
+      "calendario predeterminado", "Calendrier par défaut", "デフォルト", "デフォルトのカレンダー"
+    ])
+  func defaultNamesUseDefault(name: String) throws {
+    #expect(try match(name, [list("1", "Home"), list("2", "Work")]) == nil)
+    #expect(try match(name, [list("1", "Home"), list("2", name)]) == "2")
+  }
+
+  @Test("A name that means the default is written to it, and the confirmation says which one that is")
+  func defaultNameIsWritten() async throws {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let service = NamedLists()
+    let event = try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
+      arguments: .init(
+        action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: "default"))
+    let reminder = try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
+      arguments: .init(action: "create", title: "Milk", listName: "default"))
+
+    #expect(event.value.calendarTitle == "Home")
+    #expect(reminder.value.listName == "Home")
+    let details = await confirmer.requests().map(\.details)
+    #expect(details.first?.last == ToolMutationDetail(label: "Calendar", value: "Home"))
+    #expect(details.last?.last == ToolMutationDetail(label: "List", value: "Home"))
+  }
+
+  @Test("An unknown name or refused access fails before confirmation", arguments: [true, false])
+  func impossibleCreatesAreNotConfirmed(hasAccess: Bool) async throws {
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let service = NamedLists(hasAccess: hasAccess)
+    let name = hasAccess ? "Groceries" : nil
+
+    let eventError = await #expect(throws: ToolMutationExecutionError.self) {
+      try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
+        arguments: .init(
+          action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: name))
+    }
+    let reminderError = await #expect(throws: ToolMutationExecutionError.self) {
+      try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
+        arguments: .init(action: "create", title: "Milk", listName: name))
+    }
+
+    for error in [eventError, reminderError] {
+      #expect(error?.receipt.commitState == .notAttempted)
+      #expect(error?.receipt.message.contains(hasAccess ? "'Home', 'Work'" : "denied") == true)
+    }
+    #expect(await confirmer.requests().isEmpty)
+  }
+
+  @Test("An update that would end before it starts fails before confirmation")
+  func impossibleUpdateIsNotConfirmed() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let tool = CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: confirmer)
+
+    let error = await #expect(throws: ToolMutationExecutionError.self) {
+      try await tool.execute(
+        arguments: .init(
+          action: "update", endDate: ToolDateFormat().string(from: event.startDate - 60),
+          eventId: event.id))
+    }
+
+    #expect(error?.receipt.commitState == .notAttempted)
+    #expect(await confirmer.requests().isEmpty)
+  }
+
   @Test("An exact name wins over a different capitalization")
   func matchesNames() throws {
     let lists = [list("1", "WORK"), list("2", "Work")]
@@ -209,6 +278,38 @@ struct ToolMutationTargetTests {
       kind: "calendar"
     )
   }
+}
+
+/// Resolves names the way the EventKit services do. "Home" is the default list.
+private struct NamedLists: CalendarMutating, RemindersMutating {
+  var hasAccess = true
+
+  private func title(_ name: String?, kind: String) throws -> String {
+    let titles = ["Home", "Work"]
+    return try NamedListMatch.id(
+      named: name, in: titles.map { .init(id: $0, title: $0, isWritable: true) }, defaultID: "Home",
+      kind: kind) ?? "Home"
+  }
+
+  func requestCalendarMutationAccess() async throws -> Bool { hasAccess }
+  func calendarTitle(forName name: String?) async throws -> String? { try title(name, kind: "calendar") }
+  func createCalendarEvent(_ draft: CalendarEventDraft) async throws -> CalendarEventRecord {
+    CalendarEventRecord(
+      id: "event", title: draft.title, startDate: draft.startDate, endDate: draft.endDate,
+      calendarTitle: try title(draft.calendarName, kind: "calendar"))
+  }
+  func updateCalendarEvent(id: String, changes: CalendarEventChanges) async throws
+    -> CalendarEventRecord? { nil }
+
+  func requestRemindersMutationAccess() async throws -> Bool { hasAccess }
+  func listTitle(forName name: String?) async throws -> String? { try title(name, kind: "reminder list") }
+  func createReminder(_ draft: ReminderDraft) async throws -> ReminderRecord {
+    ReminderRecord(
+      id: "reminder", title: draft.title, listName: try title(draft.listName, kind: "reminder list"))
+  }
+  func completeReminder(id: String, at date: Date) async throws -> ReminderRecord? { nil }
+  func updateReminder(id: String, changes: ReminderChanges) async throws -> ReminderRecord? { nil }
+  func deleteReminder(id: String) async throws -> ReminderRecord? { nil }
 }
 
 private struct MutationOnlyReminders: RemindersMutating {

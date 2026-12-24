@@ -128,6 +128,13 @@ public protocol RemindersMutating: Sendable {
   func completeReminder(id: String, at date: Date) async throws -> ReminderRecord?
   func updateReminder(id: String, changes: ReminderChanges) async throws -> ReminderRecord?
   func deleteReminder(id: String) async throws -> ReminderRecord?
+  /// The title of the list that a new reminder with this list name would go to, or `nil` when the
+  /// service cannot tell. Throws when there is none, so that nobody is asked to approve it.
+  func listTitle(forName name: String?) async throws -> String?
+}
+
+extension RemindersMutating {
+  public func listTitle(forName name: String?) async throws -> String? { nil }
 }
 
 public actor EventKitRemindersService: RemindersReading, RemindersMutating {
@@ -269,7 +276,11 @@ public actor EventKitRemindersService: RemindersReading, RemindersMutating {
     return record
   }
 
-  private func list(named name: String?) throws -> EKCalendar? {
+  public func listTitle(forName name: String?) throws -> String? {
+    try list(named: name).title
+  }
+
+  private func list(named name: String?) throws -> EKCalendar {
     let lists = eventStore.calendars(for: .reminder)
     let defaultList = eventStore.defaultCalendarForNewReminders()
     let id = try NamedListMatch.id(
@@ -278,8 +289,9 @@ public actor EventKitRemindersService: RemindersReading, RemindersMutating {
       defaultID: defaultList?.calendarIdentifier,
       kind: "reminder list"
     )
-    guard let id else { return defaultList }
-    return lists.first { $0.calendarIdentifier == id }
+    let list = id == nil ? defaultList : lists.first { $0.calendarIdentifier == id }
+    guard let list else { throw NamedListMatch.missingDefault(kind: "reminder list") }
+    return list
   }
 
   private func save(_ reminder: EKReminder) throws {

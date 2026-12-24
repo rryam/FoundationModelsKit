@@ -95,15 +95,26 @@ public struct ContactsTool: Tool {
 
     private let store = CNContactStore()
     private let executor: ToolMutationExecutor?
+    private let isAccessRefused: @Sendable () -> Bool
 
     /// Creates a contacts tool that can search and read; `create` fails closed.
     public init() {
         self.executor = nil
+        self.isAccessRefused = Self.isAccessRefused
     }
 
     /// Creates a contacts tool whose `create` action runs only after `confirmation` approves it.
     public init(confirmation: any ToolMutationConfirming) {
+        self.init(confirmation: confirmation, isAccessRefused: Self.isAccessRefused)
+    }
+
+    init(confirmation: any ToolMutationConfirming, isAccessRefused: @escaping @Sendable () -> Bool) {
         self.executor = ToolMutationExecutor(confirmer: confirmation)
+        self.isAccessRefused = isAccessRefused
+    }
+
+    @Sendable private static func isAccessRefused() -> Bool {
+        [.denied, .restricted].contains(CNContactStore.authorizationStatus(for: .contacts))
     }
 
     public func call(arguments: Arguments) async throws -> GeneratedContent {
@@ -140,6 +151,13 @@ public struct ContactsTool: Tool {
         )
         guard let executor else {
             throw ToolMutationExecutionError.confirmationRequired(for: request)
+        }
+        guard !isAccessRefused() else {
+            throw executor.failure(
+                request: request,
+                message: ContactsError.accessDenied.localizedDescription,
+                commitState: .notAttempted
+            )
         }
 
         return try await executor.execute(

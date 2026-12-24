@@ -8,7 +8,22 @@ enum NamedListMatch {
     let isWritable: Bool
   }
 
-  /// Returns the matching candidate's ID, or `nil` when no name was given and the default applies.
+  /// What the on-device model sends when the person asked for the default one or named none.
+  private static let defaultNames: Set<String> = [
+    "default", "default calendar", "default list", "default reminder list", "default reminders list",
+    "none", "null", "nil",
+    "standard", "standardkalender", "standardliste",
+    "predeterminado", "predeterminada", "calendario predeterminado", "lista predeterminada",
+    "par défaut", "calendrier par défaut", "liste par défaut",
+    "デフォルト", "デフォルトのカレンダー", "デフォルトカレンダー", "デフォルトのリスト", "デフォルトリスト"
+  ]
+
+  static func missingDefault(kind: String) -> ToolMutationOperationError {
+    notAttempted("There is no default \(kind).")
+  }
+
+  /// Returns the matching candidate's ID, or `nil` when the default applies: no name was given, or one
+  /// that means the default and that no candidate has.
   static func id(
     named name: String?,
     in candidates: [Candidate],
@@ -26,6 +41,7 @@ enum NamedListMatch {
     let writable = matches.filter(\.isWritable)
 
     if matches.isEmpty {
+      if defaultNames.contains(name.lowercased()) { return nil }
       let titles = candidates.filter(\.isWritable).map { "'\($0.title)'" }.joined(separator: ", ")
       throw notAttempted("No \(kind) is named '\(name)'. Available: \(titles).")
     }

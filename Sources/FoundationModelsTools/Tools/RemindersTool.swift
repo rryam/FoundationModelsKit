@@ -115,7 +115,7 @@ public struct RemindersMutationTool: Tool {
     @Guide(description: "Priority: 'none', 'low', 'medium', or 'high'")
     public var priority: String?
 
-    @Guide(description: "Reminder list name; the default list is used when omitted")
+    @Guide(description: "Reminder list name, only if the person named one; leave it out for the default list")
     public var listName: String?
 
     @Guide(description: "Reminder identifier for complete, update, or delete")
@@ -322,7 +322,18 @@ public struct RemindersMutationTool: Tool {
   private func mutationRequest(for mutation: PreparedMutation) async throws -> ToolMutationRequest {
     let id: String
     switch mutation {
-    case .create: return mutationRequest(for: mutation, reminder: nil)
+    case .create(let draft):
+      do {
+        try await Self.authorize(service)
+        let list = try await service.listTitle(forName: draft.listName)
+        return createRequest(draft, list: list ?? draft.listName)
+      } catch {
+        throw executor.failure(
+          request: createRequest(draft, list: draft.listName),
+          message: error.localizedDescription,
+          commitState: .notAttempted
+        )
+      }
     case .complete(let reminderID), .update(let reminderID, _), .delete(let reminderID):
       id = reminderID
     }
@@ -355,12 +366,7 @@ public struct RemindersMutationTool: Tool {
   ) -> ToolMutationRequest {
     switch mutation {
     case .create(let draft):
-      ToolMutationRequest(
-        toolName: name,
-        action: "create",
-        summary: "Create reminder '\(draft.title)'",
-        details: mutationDetails(for: draft)
-      )
+      createRequest(draft, list: draft.listName)
     case .complete(let id):
       ToolMutationRequest(
         toolName: name,
@@ -389,6 +395,15 @@ public struct RemindersMutationTool: Tool {
     }
   }
 
+  private func createRequest(_ draft: ReminderDraft, list: String?) -> ToolMutationRequest {
+    ToolMutationRequest(
+      toolName: name,
+      action: "create",
+      summary: "Create reminder '\(draft.title)'",
+      details: mutationDetails(for: draft, list: list)
+    )
+  }
+
   private func currentDetails(of reminder: ReminderRecord?) -> [ToolMutationDetail] {
     guard let reminder else { return [] }
     return [
@@ -400,7 +415,7 @@ public struct RemindersMutationTool: Tool {
     ].compactMap { $0 }
   }
 
-  private func mutationDetails(for draft: ReminderDraft) -> [ToolMutationDetail] {
+  private func mutationDetails(for draft: ReminderDraft, list: String?) -> [ToolMutationDetail] {
     [
       ToolMutationDetail(label: "Title", value: draft.title),
       optionalDetail(label: "Notes", value: draft.notes),
@@ -408,7 +423,7 @@ public struct RemindersMutationTool: Tool {
         ToolMutationDetail(label: "Due", value: RemindersToolDateFormatter.string(from: $0))
       },
       ToolMutationDetail(label: "Priority", value: draft.priority.rawValue),
-      optionalDetail(label: "List", value: draft.listName)
+      optionalDetail(label: "List", value: list)
     ].compactMap { $0 }
   }
 
@@ -461,7 +476,7 @@ public struct RemindersTool: Tool {
     @Guide(description: "Reminder notes") public var notes: String?
     @Guide(description: "Due date") public var dueDate: String?
     @Guide(description: "Priority") public var priority: String?
-    @Guide(description: "List name") public var listName: String?
+    @Guide(description: "List name, only if the person named one") public var listName: String?
     @Guide(description: "Reminder identifier") public var reminderId: String?
     @Guide(description: "Query filter") public var filter: String?
 
