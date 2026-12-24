@@ -41,7 +41,7 @@ struct ToolMutationTargetTests {
     let service = NamedLists()
     let event = try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
       arguments: .init(
-        action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: "default"))
+        action: "create", title: "Dentist", startDate: "2999-01-09 15:00:00", calendarName: "default"))
     let reminder = try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
       arguments: .init(action: "create", title: "Milk", listName: "default"))
 
@@ -61,7 +61,7 @@ struct ToolMutationTargetTests {
     let eventError = await #expect(throws: ToolMutationExecutionError.self) {
       try await CalendarMutationTool(service: service, confirmation: confirmer).execute(
         arguments: .init(
-          action: "create", title: "Dentist", startDate: "2028-01-09 15:00:00", calendarName: name))
+          action: "create", title: "Dentist", startDate: "2999-01-09 15:00:00", calendarName: name))
     }
     let reminderError = await #expect(throws: ToolMutationExecutionError.self) {
       try await RemindersMutationTool(service: service, confirmation: confirmer).execute(
@@ -209,7 +209,7 @@ struct ToolMutationTargetTests {
     #expect(request.summary == "Update calendar event 'Standup'")
     #expect(
       request.details.contains(
-        ToolMutationDetail(label: "Current Start", value: ToolDateFormat().string(from: start + week))))
+        ToolMutationDetail(label: "Current Start", value: ToolDateFormat().confirmationString(from: start + week))))
   }
 
   @Test(
@@ -230,8 +230,8 @@ struct ToolMutationTargetTests {
     #expect(execution.value.startDate == event.startDate + offset)
     #expect(execution.value.endDate == event.endDate + offset)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "Start", value: format.string(from: event.startDate + offset))))
-    #expect(details.contains(.init(label: "End", value: format.string(from: event.endDate + offset))))
+    #expect(details.contains(.init(label: "Start", value: format.confirmationString(from: event.startDate + offset))))
+    #expect(details.contains(.init(label: "End", value: format.confirmationString(from: event.endDate + offset))))
   }
 
   @Test(
@@ -252,17 +252,114 @@ struct ToolMutationTargetTests {
     let end = start + week + expected
     #expect(execution.value.endDate == end)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "End", value: ToolDateFormat().string(from: end))))
+    #expect(details.contains(.init(label: "End", value: ToolDateFormat().confirmationString(from: end))))
+  }
+
+  @Test("A day in words is written and confirmed with its weekday, and blank arguments are not given")
+  func dayInWordsIsConfirmed() async throws {
+    let now = try #require(ToolDateFormat().date(from: "2026-12-24 10:00"))
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    var calendar = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
+    calendar.now = { now }
+    let reminders = RemindersMutationTool(
+      service: InMemoryRemindersService(), confirmation: confirmer, now: { now })
+
+    let event = try await calendar.execute(
+      arguments: .init(action: "create", title: "Dentist", startDate: "Monday 15:00", endDate: "", location: " "))
+    let reminder = try await reminders.execute(
+      arguments: .init(action: "create", title: "Milk", dueDate: "tomorrow 18:00"))
+
+    #expect(event.value.startDate == ToolDateFormat().date(from: "2026-12-28 15:00"))
+    #expect(event.value.endDate == ToolDateFormat().date(from: "2026-12-28 16:00"))
+    #expect(event.value.location == nil)
+    #expect(reminder.value.dueDate == ToolDateFormat().date(from: "2026-12-25 18:00"))
+    let details = await confirmer.requests().map(\.details)
+    #expect(details.first?.contains(.init(label: "Start", value: "Monday, 2026-12-28 15:00:00")) == true)
+    #expect(details.last?.contains(.init(label: "Due", value: "Friday, 2026-12-25 18:00:00")) == true)
+  }
+
+  @Test(
+    "An update with only a time stays on the day of the event",
+    arguments: [
+      ("", "17:00", 0.0, 2.0), ("", "00:00", 0, 9), ("16:00", "", 1, 2), ("16:00", "18:30", 1, 3.5)
+    ])
+  func timeAlone(newStart: String, newEnd: String, startHours: Double, endHours: Double) async throws {
+    let start = try #require(ToolDateFormat().date(from: "2999-01-09 15:00"))
+    let event = CalendarEventRecord(
+      id: "event", title: "Dentist", startDate: start, endDate: start + 3_600, calendarTitle: "Work")
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).execute(arguments: .init(action: "update", startDate: newStart, endDate: newEnd, eventId: "event"))
+
+    #expect(execution.value.startDate == start + startHours * 3_600)
+    #expect(execution.value.endDate == start + endHours * 3_600)
+  }
+
+  @Test("An update that turns an event into another one is handed back; a rename and a move are written")
+  func overwriteIsHandedBack() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let service = InMemoryCalendarService(events: [event])
+    let confirmer = ScriptedToolMutationConfirmer([.approve, .approve])
+    let tool = CalendarMutationTool(service: service, confirmation: confirmer)
+
+    for arguments in [
+      CalendarMutationTool.Arguments(
+        action: "update", title: "Painting", startDate: "2999-01-09 15:00", eventId: event.id),
+      .init(action: "update", title: "Painting", notes: "Blocked", eventId: event.id)
+    ] {
+      let answer = try await tool.call(arguments: arguments)
+      #expect(try answer.value(String.self, forProperty: "status") == "failed")
+      #expect(try answer.value(String.self, forProperty: "message").contains("'create'"))
+    }
+    #expect(await confirmer.requests().isEmpty)
+    #expect(await service.events() == [event])
+
+    for arguments in [
+      CalendarMutationTool.Arguments(action: "update", title: "Painting", eventId: event.id),
+      .init(action: "update", title: "Painting", startDate: "2999-01-09 15:00", eventId: event.id)
+    ] {
+      let answer = try await tool.call(arguments: arguments)
+      #expect(try answer.value(String.self, forProperty: "status") == "success")
+    }
+  }
+
+  @Test(
+    "A length in minutes sets the end, and the answer says when neither was given",
+    arguments: [
+      ("", 90, 90, false), ("", 0, 60, true), ("17:00", 0, 120, false), ("15:00", 0, 60, true)
+    ])
+  func lengthInMinutes(end: String, minutes: Int, expected: Int, isDefault: Bool) async throws {
+    let service = InMemoryCalendarService()
+    let answer = try await CalendarMutationTool(
+      service: service, confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).call(
+      arguments: .init(
+        action: "create", title: "Yoga", startDate: "2999-01-09 15:00", endDate: end, durationMinutes: minutes))
+
+    let event = try #require(await service.events().first)
+    #expect(event.endDate == event.startDate + TimeInterval(expected) * 60)
+    #expect(try answer.value(String.self, forProperty: "message").contains("no end was given") == isDefault)
+  }
+
+  @Test("A length in minutes alone changes the end of an event")
+  func lengthOfAnUpdate() async throws {
+    let event = FoundationModelsToolsFixtures.calendarEvent
+    let execution = try await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).execute(arguments: .init(action: "update", eventId: event.id, durationMinutes: 90))
+
+    #expect(execution.value.startDate == event.startDate)
+    #expect(execution.value.endDate == event.startDate + 5_400)
   }
 
   @Test("A new event whose end equals its start lasts one hour")
   func emptyNewEventLastsAnHour() async throws {
-    let start = "2028-01-09 15:00:00"
+    let start = "2999-01-09 15:00:00"
     let execution = try await CalendarMutationTool(
       service: InMemoryCalendarService(), confirmation: ScriptedToolMutationConfirmer(.approve)
     ).execute(arguments: .init(action: "create", title: "Dentist", startDate: start, endDate: start))
 
-    #expect(execution.value.endDate == ToolDateFormat().date(from: "2028-01-09 16:00:00"))
+    #expect(execution.value.endDate == ToolDateFormat().date(from: "2999-01-09 16:00:00"))
   }
 
   @Test("A moved timed event keeps its length when daylight saving starts")
@@ -353,6 +450,19 @@ struct ToolMutationTargetTests {
     #expect(request.summary.contains("'Ship the release'"))
     #expect(request.resourceID == reminder.id)
     #expect(request.details.contains(ToolMutationDetail(label: "List", value: "Work")))
+  }
+
+  @Test("Completing a new reminder is handed back and saves nothing")
+  func completeWithoutIdentifier() async throws {
+    let confirmer = ScriptedToolMutationConfirmer(.approve)
+    let tool = RemindersMutationTool(service: InMemoryRemindersService(), confirmation: confirmer)
+
+    let answer = try await tool.call(
+      arguments: .init(action: "complete", title: "Milk", dueDate: "tomorrow 15:00"))
+
+    #expect(try answer.value(String.self, forProperty: "status") == "failed")
+    #expect(try answer.value(String.self, forProperty: "message").contains("'create'"))
+    #expect(await confirmer.requests().isEmpty)
   }
 
   @Test("A service that cannot read still gets a confirmation with the identifier")

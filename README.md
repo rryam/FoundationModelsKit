@@ -442,6 +442,8 @@ EventKit gives every occurrence of a repeating event the same identifier. The to
 
 A calendar or reminder list name that does not exist fails instead of falling back to the default, and the error text lists the names of the writable ones. An update cannot move an event or reminder: naming a calendar or list other than its current one fails before confirmation. The model sees these texts only if your app passes the error back to it; otherwise the error ends the response.
 
+The model cannot count days reliably, so the calendar and reminder tools ask it for the day in words, such as `Friday 15:00`, `tomorrow 15:00` or `day 2 15:00`, and for an end as a time only. They work out the dates themselves: a weekday or a date without a year is the next one. A new date before today, or one without a year that is more than ten months away, is handed back to the model once with the coming days; a past date that is sent again is accepted. The confirmation shows each date with its weekday and year. `CalendarReadTool` only looks ahead, so it cannot answer "last Friday".
+
 Receipts distinguish `.notAttempted`, `.notCommitted`, `.committed`, and `.unknown`. An EventKit error after a save begins is intentionally `.unknown`; callers must not claim that a retry is safe when the system cannot prove whether the first write committed.
 
 The old `CalendarTool` and `RemindersTool` remain source-compatible for migration, but are deprecated. Their zero-argument initializers are read-capable and fail closed with a `.confirmationRequired` receipt for every mutation. Pass a confirmation provider explicitly, or migrate to the split tools.
