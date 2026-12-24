@@ -87,6 +87,100 @@ func overflowDoesNotRepeatTools(streaming: Bool) async throws {
     #expect(await tool.log.titles.count == 2)
 }
 
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+@Test(
+    "A finished tool stays in the conversation when its message fails",
+    .enabled(if: SystemLanguageModel.default.isAvailable),
+    arguments: ToolTurnFailure.allCases
+)
+@MainActor
+func finishedToolStaysInConversation(failure: ToolTurnFailure) async throws {
+    let tool = CreateEventTool()
+    let engine = FoundationModelConversationEngine(
+        configuration: FoundationModelConversationConfiguration(
+            baseInstructions: "Use createEvent to create calendar events.",
+            summaryInstructions: "Summarize.",
+            summaryPromptPreamble: "Summary:",
+            conversationUserLabel: "User:",
+            conversationAssistantLabel: "Assistant:",
+            continuationNote: "Continue.",
+            tools: [tool]
+        )
+    )
+    if failure == .secondOverflow {
+        let notes = String(repeating: "boat ", count: SystemLanguageModel.default.contextSize)
+        engine.session.transcript = Transcript(entries: Array(engine.session.transcript) + [
+            .prompt(.init(segments: [.text(.init(content: notes))])),
+            .response(.init(assetIDs: [], segments: [.text(.init(content: "OK."))]))
+        ])
+    }
+    engine.conversationSummaryOverride = { _ in
+        switch failure {
+        case .stopDuringSummary: engine.cancelActiveResponse()
+        case .failedSummary: throw FoundationModelsKitError.invalidRequest("Test")
+        case .secondOverflow: break
+        }
+        return FoundationModelConversationSummary(summary: "Nothing yet.", keyTopics: [], userPreferences: [])
+    }
+
+    await #expect(throws: (any Error).self) {
+        try await engine.sendMessage(
+            "Call createEvent to create the event Dentist.",
+            generationOptions: FoundationModelGenerationOptions(sampling: .greedy, maximumResponseTokens: 128)
+        )
+    }
+
+    #expect(await tool.log.titles.count == 1)
+    let outputs = engine.session.transcript.compactMap { entry -> String? in
+        guard case .toolOutput = entry else { return nil }
+        return entry.textContentJoined()
+    }
+    #expect(outputs.count == 1)
+    #expect(outputs.allSatisfy { $0.hasPrefix("Created.") && $0.hasSuffix("missing.]") })
+}
+
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+@Test("Tool results without an answer stay in the conversation when a later message overflows")
+@MainActor
+func unansweredToolTurnSurvivesSummary() async throws {
+    let engine = FoundationModelConversationEngine(
+        configuration: FoundationModelConversationConfiguration(
+            baseInstructions: "Help.",
+            summaryInstructions: "Summarize.",
+            summaryPromptPreamble: "Summary:",
+            conversationUserLabel: "User:",
+            conversationAssistantLabel: "Assistant:",
+            continuationNote: "Continue."
+        )
+    )
+    let turn: [Transcript.Entry] = [
+        .prompt(.init(segments: [.text(.init(content: "Create the event Dentist."))])),
+        .toolCalls(.init(id: "calls", [])),
+        .toolOutput(.init(id: "output", toolName: "createEvent", segments: [.text(.init(content: "Created."))]))
+    ]
+    engine.session.transcript = Transcript(entries: Array(engine.session.transcript) + turn)
+    engine.conversationSummaryOverride = { _ in
+        FoundationModelConversationSummary(summary: "Nothing yet.", keyTopics: [], userPreferences: [])
+    }
+    var requests = 0
+    engine.responseOverride = { _, _ in
+        requests += 1
+        if requests == 1 {
+            throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+        }
+        return "ok"
+    }
+
+    _ = try await engine.sendMessage("Create the event Dentist.")
+
+    #expect(engine.sessionCount == 2)
+    #expect(Array(engine.session.transcript.suffix(3)) == turn)
+}
+
+enum ToolTurnFailure: CaseIterable {
+    case stopDuringSummary, failedSummary, secondOverflow
+}
+
 @Test("A tracked tool that ran before the context overflow ends the message with the error")
 @MainActor
 func overflowAfterTrackedToolEndsMessage() async throws {
