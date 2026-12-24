@@ -13,7 +13,7 @@ extension Sequence where Element == Transcript.Entry {
             guard size > limit, case .toolOutput(let output) = entry else { return entry }
             return .toolOutput(output.shortened(toTokens: limit))
         }
-        return (shortened, true)
+        return (shortened, shortened != entries)
     }
 }
 
@@ -30,7 +30,7 @@ private extension Transcript.ToolOutput {
             }
         }
         let sizes = fields.map { estimateTokens(from: $0) }
-        let limit = commonLimit(for: sizes, budget: budget) ?? budget
+        guard let limit = commonLimit(for: sizes, budget: budget) else { return self }
         let text = zip(fields, sizes).map { field, size in
             guard size > limit else { return field }
             return field.prefix(field.count * limit / size) + "… [The rest is missing.]"

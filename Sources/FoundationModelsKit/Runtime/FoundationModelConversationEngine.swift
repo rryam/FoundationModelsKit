@@ -729,7 +729,8 @@ private extension FoundationModelConversationEngine {
         if toolsRan {
             // The tools must not run a second time, because they can have side effects.
             guard let answerOnly = try? (generationOptions ?? .init()).disallowingTools(),
-                  let retryPrompt = continueToolTurn(toolTurn) else { throw overflow }
+                  let retryPrompt = await continueToolTurn(toolTurn) else { throw overflow }
+            try checkNotReset(since: resetID)
             generationOptions = answerOnly
             userMessage = retryPrompt
         }
@@ -761,11 +762,20 @@ private extension FoundationModelConversationEngine {
 
     /// Adds a turn whose tools have already run to the session, and returns the prompt that gets its answer.
     /// Long tool results are shortened to fit.
-    func continueToolTurn(_ turn: [Transcript.Entry]) -> String? {
+    func continueToolTurn(_ turn: [Transcript.Entry]) async -> String? {
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !turn.isEmpty {
-            // Leaves room for the summary, the tool definitions and the answer.
-            let budget = max(summaryContextSize, 4_096) * 5 / 8
+            let session = session
+            let outputs = turn.filter { if case .toolOutput = $0 { true } else { false } }
+            let others = Array(session.transcript) + turn.filter { !outputs.contains($0) }
+            let answerReserve = 768
+            let contextSize = max(summaryContextSize, 4_096)
+            let available = await contextSize - answerReserve
+                - Transcript(entries: others).safeTokenCount(using: model)
+            let estimate = outputs.reduce(0) { $0 + $1.estimatedTokenCount }
+            let size = await tokenCount(of: outputs, after: others) ?? estimate * 4 / 3
+            let limit = max(min(available, contextSize * 5 / 8), 1_024)
+            let budget = size <= available ? .max : limit * estimate / size
             let (entries, isShortened) = turn.shorteningToolOutputs(toTokens: budget)
             var prompt = "Answer my last message from the tool results."
             if isShortened {
@@ -777,6 +787,15 @@ private extension FoundationModelConversationEngine {
         }
         #endif
         return nil
+    }
+
+    /// Counts with the model, because the estimate is about a quarter too low for lists with long IDs.
+    /// The model doesn't count tool results on their own.
+    func tokenCount(of outputs: [Transcript.Entry], after others: [Transcript.Entry]) async -> Int? {
+        let all = await Transcript(entries: others + outputs).tokenUsage(using: model)
+        let base = await Transcript(entries: others).tokenUsage(using: model)
+        guard all.measurement == .tokenized, base.measurement == .tokenized else { return nil }
+        return all.totalTokenCount - base.totalTokenCount
     }
 
     func removeEntry(at index: Int, from session: LanguageModelSession) {
