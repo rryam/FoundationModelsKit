@@ -231,7 +231,8 @@ the summary. On a busy Mac this took about 40 seconds for a conversation of 8,00
 stop with `cancelActiveResponse()`. The summary also loses detail: in tests with a context of 8,192
 tokens, a fact from the middle of the conversation survived 1 time in 6, and at four times the context
 nearly every fact was lost. The model may then invent an answer. Keep facts that must survive in your
-own storage.
+own storage. After the summary, the engine sends the message again. If tools already ran for it, OS 27
+answers from their results without running a tool again, and OS 26 throws the overflow error instead.
 
 With Xcode 27 on iOS 27 or macOS 27, pass `toolCallingMode: .disallowed` to answer from
 the current conversation without invoking any configured tools for that request.

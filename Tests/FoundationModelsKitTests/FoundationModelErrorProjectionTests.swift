@@ -37,6 +37,117 @@ struct FoundationModelErrorProjectionTests {
     }
 }
 
+#if compiler(>=6.4)
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+@Test(
+    "A tool that ran before the context overflow does not run again",
+    .enabled(if: SystemLanguageModel.default.isAvailable),
+    arguments: [true, false]
+)
+@MainActor
+func overflowDoesNotRepeatTools(streaming: Bool) async throws {
+    let tool = CreateEventTool()
+    let engine = FoundationModelConversationEngine(
+        configuration: FoundationModelConversationConfiguration(
+            baseInstructions: "Use createEvent to create calendar events.",
+            summaryInstructions: "Summarize.",
+            summaryPromptPreamble: "Summary:",
+            conversationUserLabel: "User:",
+            conversationAssistantLabel: "Assistant:",
+            continuationNote: "Continue.",
+            tools: [tool]
+        )
+    )
+    engine.conversationSummaryOverride = { _ in
+        FoundationModelConversationSummary(summary: "Nothing yet.", keyTopics: [], userPreferences: [])
+    }
+    let prompt = "Call createEvent to create the event Dentist."
+    let options = FoundationModelGenerationOptions(sampling: .greedy, maximumResponseTokens: 128)
+
+    let answer = streaming
+        ? try await engine.sendStreamingMessage(prompt, generationOptions: options)
+        : try await engine.sendMessage(prompt, generationOptions: options)
+
+    #expect(!answer.isEmpty)
+    #expect(engine.sessionCount == 2)
+    #expect(await tool.log.titles.count == 1)
+    let kinds = engine.session.transcript.map { entry in
+        switch entry {
+        case .instructions: "instructions"
+        case .prompt: "prompt"
+        case .toolCalls: "calls"
+        case .toolOutput: "output"
+        case .response: "response"
+        default: "other"
+        }
+    }
+    #expect(kinds == ["instructions", "prompt", "calls", "output", "response"])
+
+    _ = try await engine.sendMessage("Call createEvent to create the event Haircut.", generationOptions: options)
+    #expect(await tool.log.titles.count == 2)
+}
+
+@Test("A tracked tool that ran before the context overflow ends the message with the error")
+@MainActor
+func overflowAfterTrackedToolEndsMessage() async throws {
+    let engine = FoundationModelConversationEngine(
+        configuration: FoundationModelConversationConfiguration(
+            baseInstructions: "Help.",
+            summaryInstructions: "Summarize.",
+            summaryPromptPreamble: "Summary:",
+            conversationUserLabel: "User:",
+            conversationAssistantLabel: "Assistant:",
+            continuationNote: "Continue."
+        )
+    )
+    let tool = HarbourCodeTool()
+    let trackedTool = engine.toolRuns.tracking(tool)
+    var requests = 0
+    engine.conversationSummaryOverride = { _ in
+        FoundationModelConversationSummary(summary: "Nothing yet.", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { _, _ in
+        requests += 1
+        _ = try await call(trackedTool)
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+    }
+
+    await #expect(throws: LanguageModelSession.GenerationError.self) { try await engine.sendMessage("Hi") }
+    #expect(requests == 1)
+    #expect(engine.sessionCount == 2)
+    #expect(trackedTool.name == tool.name)
+}
+
+private func call<T: Tool>(_ tool: T) async throws -> T.Output {
+    try await tool.call(arguments: T.Arguments(GeneratedContent(properties: ["place": "Porto"])))
+}
+
+private actor EventLog {
+    private(set) var titles: [String] = []
+
+    func add(_ title: String) {
+        titles.append(title)
+    }
+}
+
+private struct CreateEventTool: Tool {
+    let name = "createEvent"
+    let description = "Creates a calendar event."
+    let log = EventLog()
+
+    @Generable
+    struct Arguments {
+        var title: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        await log.add(arguments.title)
+        let isFirst = await log.titles.count == 1
+        return "Created. " + String(repeating: "boat ", count: isFirst ? SystemLanguageModel.default.contextSize : 0)
+    }
+}
+#endif
+
 private struct HarbourCodeTool: Tool {
     let name = "harbourCode"
     let description = "Returns the harbour code."
