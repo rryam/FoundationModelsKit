@@ -18,7 +18,7 @@ public enum FoundationModelConversationContextBuilder {
             case .toolCalls(let toolCalls):
                 return "Tool Call: \(toolCalls.id)"
             case .toolOutput(let toolOutput):
-                guard let text = entry.textContentJoined() else { return nil }
+                guard let text = toolOutput.segments.textAndJSON() else { return nil }
                 return "Tool Output (\(toolOutput.toolName)): \(text)"
             default:
                 return nil

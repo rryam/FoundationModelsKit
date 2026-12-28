@@ -467,7 +467,7 @@ Add the package dependency:
 dependencies: [
     .package(
         url: "https://github.com/rryam/FoundationModelsKit.git",
-        from: "4.2.0"
+        from: "4.2.1"
     )
 ]
 ```
