@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import FoundationModelsToolsTestSupport
 import Testing
 
@@ -281,7 +282,8 @@ struct ToolMutationTargetTests {
   @Test(
     "An update with only a time stays on the day of the event",
     arguments: [
-      ("", "17:00", 0.0, 2.0), ("", "00:00", 0, 9), ("16:00", "", 1, 2), ("16:00", "18:30", 1, 3.5)
+      ("", "17:00", 0.0, 2.0), ("", "00:00", 0, 9),
+      ("", "90 minutes", 0, 1.5), ("16:00", "none", 1, 2), ("16:00", "", 1, 2), ("16:00", "18:30", 1, 3.5)
     ])
   func timeAlone(newStart: String, newEnd: String, startHours: Double, endHours: Double) async throws {
     let start = try #require(ToolDateFormat().date(from: "2999-01-09 15:00"))
@@ -324,32 +326,42 @@ struct ToolMutationTargetTests {
   }
 
   @Test(
-    "A length in minutes sets the end, and the answer says when neither was given",
-    arguments: [
-      ("", 90, 90, false), ("", 0, 60, true), ("17:00", 0, 120, false), ("15:00", 0, 60, true)
-    ])
-  func lengthInMinutes(end: String, minutes: Int, expected: Int, isDefault: Bool) async throws {
+    "The answer says when a new event got no end",
+    arguments: [("90 minutes", 90, false), ("17:00", 120, false), ("none", 60, true), ("15:00", 60, true)])
+  func endOfNewEvent(end: String, minutes: Double, isDefault: Bool) async throws {
     let service = InMemoryCalendarService()
     let answer = try await CalendarMutationTool(
       service: service, confirmation: ScriptedToolMutationConfirmer(.approve)
-    ).call(
-      arguments: .init(
-        action: "create", title: "Yoga", startDate: "2999-01-09 15:00", endDate: end, durationMinutes: minutes))
+    ).call(arguments: .init(action: "create", title: "Yoga", startDate: "2999-01-09 15:00", endDate: end))
 
     let event = try #require(await service.events().first)
-    #expect(event.endDate == event.startDate + TimeInterval(expected) * 60)
+    #expect(event.endDate == event.startDate + minutes * 60)
     #expect(try answer.value(String.self, forProperty: "message").contains("no end was given") == isDefault)
   }
 
-  @Test("A length in minutes alone changes the end of an event")
-  func lengthOfAnUpdate() async throws {
-    let event = FoundationModelsToolsFixtures.calendarEvent
-    let execution = try await CalendarMutationTool(
-      service: InMemoryCalendarService(events: [event]), confirmation: ScriptedToolMutationConfirmer(.approve)
-    ).execute(arguments: .init(action: "update", eventId: event.id, durationMinutes: 90))
+  @Test("An all-day event is confirmed and saved as one, with or without a time")
+  func allDayEvent() async throws {
+    for start in ["2999-01-09", "2999-01-09 15:00"] {
+      let confirmer = ScriptedToolMutationConfirmer(.approve)
+      let event = try await CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
+        .execute(arguments: .init(action: "create", title: "Fair", startDate: start, endDate: "all day")).value
 
-    #expect(execution.value.startDate == event.startDate)
-    #expect(execution.value.endDate == event.startDate + 5_400)
+      #expect(event.isAllDay)
+      #expect(event.startDate == ToolDateFormat().date(from: "2999-01-09"))
+      #expect(event.endDate == ToolDateFormat().date(from: "2999-01-09 23:59:59"))
+      #expect(await confirmer.requests().first?.details.contains(.init(label: "All-day", value: "Yes")) == true)
+    }
+  }
+
+  @Test("The model has to say whether the person named an end")
+  func endIsRequired() throws {
+    let tool = CalendarMutationTool(
+      service: InMemoryCalendarService(), confirmation: ScriptedToolMutationConfirmer(.approve))
+    let schema = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tool.parameters)) as? [String: Any]
+    #expect(Set(schema?["required"] as? [String] ?? []) == ["action", "endDate"])
+
+    let content = GeneratedContent(properties: ["action": "create", "endDate": "none"])
+    #expect(try CalendarMutationTool.Arguments(content).endDate == "none")
   }
 
   @Test("A new event whose end equals its start lasts one hour")
@@ -452,13 +464,15 @@ struct ToolMutationTargetTests {
     #expect(request.details.contains(ToolMutationDetail(label: "List", value: "Work")))
   }
 
-  @Test("Completing a new reminder is handed back and saves nothing")
-  func completeWithoutIdentifier() async throws {
+  @Test(
+    "Completing a reminder without its identifier is handed back and saves nothing",
+    arguments: ["tomorrow 15:00", nil])
+  func completeWithoutIdentifier(dueDate: String?) async throws {
     let confirmer = ScriptedToolMutationConfirmer(.approve)
     let tool = RemindersMutationTool(service: InMemoryRemindersService(), confirmation: confirmer)
 
     let answer = try await tool.call(
-      arguments: .init(action: "complete", title: "Milk", dueDate: "tomorrow 15:00"))
+      arguments: .init(action: "complete", title: "Milk", dueDate: dueDate))
 
     #expect(try answer.value(String.self, forProperty: "status") == "failed")
     #expect(try answer.value(String.self, forProperty: "message").contains("'create'"))

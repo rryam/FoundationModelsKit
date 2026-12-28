@@ -142,19 +142,10 @@ public struct CalendarMutationTool: Tool {
     @Guide(description: "Event title for creating or updating")
     public var title: String?
 
-    @Guide(
-      description: """
-        Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
-        and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00' \
-        or 'day 2 15:00'. Do not work out the date
-        """)
+    @Guide(description: CalendarMutationSchema.start)
     public var startDate: String?
 
-    @Guide(
-      description: """
-        End as 'HH:mm', needed when the person names one. \
-        In the same form as startDate if it is on another day
-        """)
+    @Guide(description: CalendarMutationSchema.end)
     public var endDate: String?
 
     @Guide(description: "Event location")
@@ -169,9 +160,6 @@ public struct CalendarMutationTool: Tool {
     @Guide(description: "Event identifier for the update action")
     public var eventId: String?
 
-    @Guide(description: "Length in minutes, needed when the person names a length instead of an end")
-    public var durationMinutes: Int?
-
     public init(
       action: String = "",
       title: String? = nil,
@@ -180,8 +168,7 @@ public struct CalendarMutationTool: Tool {
       location: String? = nil,
       notes: String? = nil,
       calendarName: String? = nil,
-      eventId: String? = nil,
-      durationMinutes: Int? = nil
+      eventId: String? = nil
     ) {
       self.action = action
       self.title = title
@@ -191,9 +178,10 @@ public struct CalendarMutationTool: Tool {
       self.notes = notes
       self.calendarName = calendarName
       self.eventId = eventId
-      self.durationMinutes = durationMinutes
     }
   }
+
+  public var parameters: GenerationSchema { CalendarMutationSchema.generationSchema }
 
   private enum PreparedMutation: Sendable {
     case create(CalendarEventDraft)
@@ -291,18 +279,9 @@ public struct CalendarMutationTool: Tool {
     }
     let event = execution.value
     let action = execution.receipt.request.action
-    let end = arguments.endDate.nonBlank.flatMap {
-      try? ToolDateFormat().endDate(from: $0, start: event.startDate, relativeTo: now())
-    }
-    let hasLength = (arguments.durationMinutes ?? 0) > 0 || (end != nil && end != event.startDate)
-
     return GeneratedContent(properties: [
       "status": "success",
-      "message": action != "create"
-        ? "Event updated successfully"
-        : hasLength
-          ? "Event created successfully"
-          : "Event created successfully. It lasts one hour, because no end was given",
+      "message": action == "create" ? created(event, end: arguments.endDate) : "Event updated successfully",
       "receiptId": execution.receipt.request.id.uuidString,
       "receiptStatus": execution.receipt.status.rawValue,
       "commitState": execution.receipt.commitState.rawValue,
@@ -315,15 +294,28 @@ public struct CalendarMutationTool: Tool {
     ])
   }
 
+  /// Says which length was saved, so that the model does not claim another one.
+  private func created(_ event: CalendarEventRecord, end: String?) -> String {
+    let format = ToolDateFormat()
+    if format.isAllDay(end), !event.isAllDay {
+      return "Event created, but this calendar service did not save it as an all-day event"
+    }
+    if event.isAllDay { return "All-day event created successfully" }
+    let named = end.flatMap { try? format.endDate(from: $0, start: event.startDate, relativeTo: now()) }
+    return named == nil || named == event.startDate
+      ? "Event created successfully. It lasts one hour, because no end was given"
+      : "Event created successfully"
+  }
+
   private func prepare(_ arguments: Arguments) async throws -> PreparedMutation {
     let now = now()
     let arguments = Arguments(
       action: arguments.action, title: arguments.title.nonBlank, startDate: arguments.startDate.nonBlank,
-      endDate: arguments.endDate.nonBlank, location: arguments.location.nonBlank,
-      notes: arguments.notes.nonBlank, calendarName: arguments.calendarName.nonBlank,
-      eventId: arguments.eventId, durationMinutes: arguments.durationMinutes)
-    // The model may send 0 for a length that it was not given.
-    let length = arguments.durationMinutes.flatMap { $0 > 0 ? TimeInterval($0) * 60 : nil }
+      endDate: arguments.endDate.nonBlank.flatMap { ["none", "null"].contains($0.lowercased()) ? nil : $0 },
+      location: arguments.location.nonBlank,
+      notes: arguments.notes.nonBlank, calendarName: arguments.calendarName.nonBlank, eventId: arguments.eventId)
+    let format = ToolDateFormat()
+    let isAllDay = format.isAllDay(arguments.endDate)
     switch arguments.action.lowercased() {
     case "create":
       guard let title = arguments.title?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -332,22 +324,28 @@ public struct CalendarMutationTool: Tool {
         throw CalendarToolError.missingTitle
       }
       guard let startDateText = arguments.startDate,
-        let startDate = try ToolDateFormat().date(
-          from: startDateText, relativeTo: now, requiresTime: true, questioned: questionedDates)
+        let startDate = try format.date(
+          from: startDateText, relativeTo: now, requiresTime: !isAllDay, questioned: questionedDates)
       else {
         throw CalendarToolError.invalidStartDate
       }
 
-      let endDate: Date
-      if let endDateText = arguments.endDate {
-        guard let parsed = try ToolDateFormat().endDate(from: endDateText, start: startDate, relativeTo: now) else {
+      if isAllDay {
+        let day = format.calendar.startOfDay(for: startDate)
+        guard let nextDay = format.calendar.date(byAdding: .day, value: 1, to: day) else {
           throw CalendarToolError.invalidEndDate
         }
-        // The model repeats the start when the person gave no end.
-        endDate = parsed == startDate ? startDate.addingTimeInterval(length ?? 3_600) : parsed
-      } else {
-        endDate = startDate.addingTimeInterval(length ?? 3_600)
+        return .create(
+          CalendarEventDraft(
+            title: title, startDate: day, endDate: nextDay - 1, location: arguments.location,
+            notes: arguments.notes, calendarName: arguments.calendarName, isAllDay: true))
       }
+
+      let end = try parseOptional(arguments.endDate, error: .invalidEndDate) {
+        try format.endDate(from: $0, start: startDate, relativeTo: now)
+      }
+      // The model repeats the start when the person gave no end.
+      let endDate = end.flatMap { $0 == startDate ? nil : $0 } ?? startDate.addingTimeInterval(3_600)
       guard endDate >= startDate else {
         throw CalendarToolError.endBeforeStart
       }
@@ -369,26 +367,28 @@ public struct CalendarMutationTool: Tool {
       guard
         arguments.title != nil || arguments.startDate != nil || arguments.endDate != nil
           || arguments.location != nil || arguments.notes != nil || arguments.calendarName != nil
-          || length != nil
       else {
         throw CalendarToolError.noChanges
       }
-      let format = ToolDateFormat()
       // A time without a day is on the day of the event, and a length alone counts from its start.
-      let needsEvent =
-        (arguments.startDate ?? arguments.endDate).map { $0.contains(/^\s*\d{1,2}:/) } ?? (length != nil)
-      let current =
-        needsEvent
-        ? try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil)?.startDate : nil
+      let needsEvent = (arguments.startDate ?? arguments.endDate).map(format.needsDay) == true
+      let event =
+        needsEvent ? try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil) : nil
+      if isAllDay || event?.isAllDay == true || needsEvent && event == nil {
+        throw ToolMutationOperationError(
+          failureDescription: isAllDay || event != nil
+            ? "Nothing was saved yet. This tool cannot change an event between all-day and timed."
+            : "Nothing was saved yet. The event cannot be read, so send its day with the start and the end.",
+          commitState: .notAttempted)
+      }
+      let current = event?.startDate
       let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) { text in
         try current.flatMap { format.date(fromTime: text, onDayOf: $0) }
           ?? format.date(from: text, relativeTo: now, requiresTime: true)
       }
-      let start = startDate ?? current
-      let namedEnd = try parseOptional(arguments.endDate, error: .invalidEndDate) {
-        try format.endDate(from: $0, start: start, relativeTo: now)
+      let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate) {
+        try format.endDate(from: $0, start: startDate ?? current, relativeTo: now)
       }
-      let endDate = namedEnd ?? length.flatMap { start?.addingTimeInterval($0) }
       if let startDate, let endDate, endDate < startDate {
         throw CalendarToolError.endBeforeStart
       }
@@ -541,6 +541,7 @@ public struct CalendarMutationTool: Tool {
         label: "End",
         value: ToolDateFormat().confirmationString(from: draft.endDate)
       ),
+      optionalDetail(label: "All-day", value: draft.isAllDay ? "Yes" : nil),
       optionalDetail(label: "Location", value: draft.location),
       optionalDetail(label: "Notes", value: draft.notes),
       optionalDetail(label: "Calendar", value: calendar)
@@ -564,6 +565,45 @@ public struct CalendarMutationTool: Tool {
   private func optionalDetail(label: String, value: String?) -> ToolMutationDetail? {
     value.map { ToolMutationDetail(label: label, value: $0) }
   }
+}
+
+/// What the model fills in for `CalendarMutationTool`. Unlike in `Arguments`, the end is required, because
+/// the model often leaves out an optional end that the person did name.
+@Generable
+struct CalendarMutationSchema {
+  static let start = """
+    Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
+    and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00' \
+    or 'day 2 15:00'. Do not work out the date
+    """
+  static let end = """
+    The end or the length as the person said it: '17:00', '90 minutes', 'all day', or 'Sunday 17:00' on another day. \
+    'none' if the person named neither
+    """
+
+  @Guide(description: "'create' for a new event; 'update' only for one that already exists")
+  var action: String
+
+  @Guide(description: "Event title for creating or updating")
+  var title: String?
+
+  @Guide(description: CalendarMutationSchema.start)
+  var startDate: String?
+
+  @Guide(description: CalendarMutationSchema.end)
+  var endDate: String
+
+  @Guide(description: "Event location")
+  var location: String?
+
+  @Guide(description: "Event notes")
+  var notes: String?
+
+  @Guide(description: "Calendar name, only if the person named one; leave it out for the default calendar")
+  var calendarName: String?
+
+  @Guide(description: "Event identifier for the update action")
+  var eventId: String?
 }
 
 /// Backward-compatible combined Calendar tool. New code should register split read and mutation tools.
@@ -718,8 +758,8 @@ public enum CalendarToolError: Error, LocalizedError, Sendable {
       """
     case .invalidEndDate:
       """
-      Invalid end date format. Use 'HH:mm', 'YYYY-MM-DD HH:mm', or a day in English \
-      with a time, such as 'tomorrow 15:00' or 'Friday 15:00'.
+      Invalid end date format. Use 'HH:mm', a length such as '90 minutes', 'all day', 'YYYY-MM-DD HH:mm', \
+      or a day in English with a time, such as 'tomorrow 15:00' or 'Friday 15:00'.
       """
     case .endBeforeStart:
       "The event end date cannot be earlier than its start date."

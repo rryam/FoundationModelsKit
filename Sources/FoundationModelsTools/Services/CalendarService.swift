@@ -82,6 +82,7 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
   public let location: String?
   public let notes: String?
   public let calendarName: String?
+  public let isAllDay: Bool
 
   public init(
     title: String,
@@ -89,7 +90,8 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
     endDate: Date,
     location: String? = nil,
     notes: String? = nil,
-    calendarName: String? = nil
+    calendarName: String? = nil,
+    isAllDay: Bool = false
   ) {
     self.title = title
     self.startDate = startDate
@@ -97,6 +99,7 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
     self.location = location
     self.notes = notes
     self.calendarName = calendarName
+    self.isAllDay = isAllDay
   }
 }
 
@@ -212,6 +215,7 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     event.title = draft.title
     event.startDate = draft.startDate
     event.endDate = draft.endDate
+    event.isAllDay = draft.isAllDay
     event.location = draft.location
     event.notes = draft.notes
     event.calendar = try calendar(named: draft.calendarName)

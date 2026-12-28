@@ -148,7 +148,8 @@ public actor InMemoryCalendarService: CalendarReading, CalendarMutating {
       endDate: draft.endDate,
       location: draft.location,
       calendarTitle: draft.calendarName ?? "Default",
-      notes: draft.notes
+      notes: draft.notes,
+      isAllDay: draft.isAllDay
     )
     records[record.id] = record
     return record

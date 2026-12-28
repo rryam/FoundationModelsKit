@@ -33,21 +33,11 @@ extension ToolDateFormat {
   func date(
     from text: String, relativeTo now: Date, requiresTime: Bool = false, questioned: QuestionedDates? = nil
   ) throws -> Date? {
-    func question(_ date: Date?) throws -> Date? {
-      guard let questioned, let date, date < calendar.startOfDay(for: now), questioned.isNew(date) else {
-        return date
-      }
-      throw refusal(
-        """
-        '\(text)' is before today. If the person means that date, call this tool again with exactly the same \
-        arguments and it will be saved. If not, use one of the coming days.
-        """, now: now)
-    }
-    if let date = date(from: text, requiresTime: requiresTime) { return try question(date) }
+    if let date = date(from: text, requiresTime: requiresTime) { return try question(date, text, now: now, questioned) }
 
     let pattern = /(.+?)(?:,? (?:at )?(\d{1,2}:\d{2}(?::\d{2})?))?/
     guard
-      let match = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let match = in24Hours(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         .wholeMatch(of: pattern),
       let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: now)
     else {
@@ -60,10 +50,11 @@ extension ToolDateFormat {
     func moment(_ offset: Int) -> Date? {
       calendar.date(byAdding: .day, value: offset, to: noon).flatMap { moment(dayString(from: $0)) }
     }
-    var words = match.1.split { " ,.".contains($0) }.map(String.init).filter { $0 != "de" }
+    var words = match.1.split { " ,.".contains($0) }.filter { !["de", "the"].contains($0) }
+      .map { String($0.wholeMatch(of: /(\d{1,2})(?:st|nd|rd|th)/)?.1 ?? $0) }
     guard !words.isEmpty else { return nil }
     switch words {
-    case ["yesterday"]: return try question(moment(-1))
+    case ["yesterday"]: return try question(moment(-1), text, now: now, questioned)
     case ["today"]: return moment(0)
     case ["tomorrow"]: return moment(1)
     case ["day", "after", "tomorrow"]: return moment(2)
@@ -79,7 +70,7 @@ extension ToolDateFormat {
     }
     if words.count == 3, let year = words.last, year.count == 4,
       let wanted = dayComponents(words.dropLast()), let month = wanted.month, let day = wanted.day {
-      return try question(moment("\(year)-\(month)-\(day)"))
+      return try question(moment("\(year)-\(month)-\(day)"), text, now: now, questioned)
     }
     let direction = ["this", "next", "last"].contains(words[0]) ? words.removeFirst() : "this"
     guard let wanted = dayComponents(words) else { return nil }
@@ -103,7 +94,9 @@ extension ToolDateFormat {
 
   /// Parses what `date(from:relativeTo:requiresTime:)` does, and a time on the day of `start`.
   /// Midnight, and a time more than twelve hours before the start, are on the next day.
+  /// A length such as `90 minutes` counts from `start`.
   func endDate(from text: String, start: Date?, relativeTo now: Date) throws -> Date? {
+    if let start, let length = length(from: text) { return start.addingTimeInterval(length) }
     guard let start, let end = date(fromTime: text, onDayOf: start) else {
       return try date(from: text, relativeTo: now, requiresTime: true)
     }
@@ -116,8 +109,48 @@ extension ToolDateFormat {
 
   /// Parses `HH:mm[:ss]`.
   func date(fromTime text: String, onDayOf day: Date) -> Date? {
-    guard text.contains(/^\s*\d{1,2}:/) else { return nil }
-    return date(from: "\(dayString(from: day)) \(text.trimmingCharacters(in: .whitespaces))")
+    let time = in24Hours(text.lowercased()).trimmingCharacters(in: .whitespaces)
+    guard time.contains(/^\d{1,2}:/) else { return nil }
+    return date(from: "\(dayString(from: day)) \(time)")
+  }
+
+  /// Whether the text is a time or a length without a day.
+  func needsDay(_ text: String) -> Bool {
+    length(from: text) != nil || in24Hours(text.lowercased()).contains(/^\s*\d{1,2}:/)
+  }
+
+  func isAllDay(_ text: String?) -> Bool {
+    text?.lowercased().wholeMatch(of: /\s*(?:all|whole|full)[ -]day\s*/) != nil
+  }
+
+  /// `90 minutes`, `2 hours`, `1.5 h` or `1 hour 30 minutes`
+  private func length(from text: String) -> TimeInterval? {
+    let pattern = /(?:for )?(?:(\d+(?:\.\d+)?|an?|one) ?h(?:(?:ou)?rs?)?)?(?: ?(?:and )?(\d+) ?m(?:in(?:ute)?s?)?)?/
+    guard let match = text.trimmingCharacters(in: .whitespaces).lowercased().wholeMatch(of: pattern) else { return nil }
+    let hours = match.1.map { Double($0) ?? 1 } ?? 0
+    let minutes = match.2.flatMap { Double($0) } ?? 0
+    let length = hours * 3_600 + minutes * 60
+    return length > 0 ? length : nil
+  }
+
+  /// Writes `3 pm` as `15:00`.
+  private func in24Hours(_ text: String) -> String {
+    text.replacing(/\b(\d{1,2})(:\d{2})? ?([ap])\.?m\b\.?/) { match in
+      guard let hour = Int(match.1), (1...12).contains(hour) else { return String(match.0) }
+      return "\(hour % 12 + (match.3 == "p" ? 12 : 0))\(match.2 ?? ":00")"
+    }
+  }
+
+  /// Throws for a date before today, until it is sent a second time.
+  func question(_ date: Date?, _ text: String, now: Date, _ questioned: QuestionedDates?) throws -> Date? {
+    guard let questioned, let date, date < calendar.startOfDay(for: now), questioned.isNew(date) else {
+      return date
+    }
+    throw refusal(
+      """
+      '\(text)' is before today. If the person means that date, call this tool again with exactly the same \
+      arguments and it will be saved. If not, use one of the coming days.
+      """, now: now)
   }
 
   func refusal(_ message: String, now: Date) -> ToolMutationOperationError {
@@ -155,6 +188,7 @@ extension ToolDateFormat {
       }.first
     }
     if words.count == 1 {
+      if let day = Int(words[0]) { return DateComponents(day: day) }
       return index(of: words[0], \.weekdaySymbols).map { DateComponents(weekday: $0 + 1) }
     }
     guard words.count == 2, let day = words.lazy.compactMap({ Int($0) }).first,

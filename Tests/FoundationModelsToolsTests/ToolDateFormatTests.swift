@@ -34,6 +34,8 @@ struct ToolDateFormatTests {
       ("Friday, December 25, 2026 15:00", "2026-12-25 15:00"), ("Friday 2026-12-25 15:00", "2026-12-25 15:00"),
       ("Tuesday in two weeks 09:00", "2027-01-05 09:00"), ("two weeks from now 09:00", "2027-01-07 09:00"),
       ("next week Tuesday 09:00", "2026-12-29 09:00"), ("Sunday next week 09:00", "2027-01-03 09:00"),
+      ("Friday 3 PM", "2026-12-25 15:00"), ("tomorrow 12:30 a.m.", "2026-12-25 00:30"),
+      ("Friday, December 25th 15:00", "2026-12-25 15:00"), ("the 2nd 09:00", "2027-01-02 09:00"),
       ("2020-01-05 15:00", "2020-01-05 15:00")
     ])
   func relativeDays(text: String, expected: String) throws {
@@ -98,7 +100,7 @@ struct ToolDateFormatTests {
 
   @Test(
     "A date that cannot be read is handed back with the forms that can",
-    arguments: ["next week 09:00", "Friday 3 PM", "tomorrow 7:00 PM", "2nd 09:00"])
+    arguments: ["next week 09:00", "in the evening", "Friday 25:00"])
   func unreadableDateIsHandedBack(text: String) async throws {
     let confirmer = ScriptedToolMutationConfirmer([.approve, .approve, .approve])
     let calendar = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
@@ -117,11 +119,23 @@ struct ToolDateFormatTests {
     #expect(await confirmer.requests().isEmpty)
   }
 
+  @Test("A past ISO date with a time zone is questioned like the others")
+  func pastISODateIsQuestioned() async throws {
+    let tool = RemindersMutationTool(
+      service: InMemoryRemindersService(), confirmation: ScriptedToolMutationConfirmer(.approve))
+    let arguments = RemindersMutationTool.Arguments(action: "create", title: "Milk", dueDate: "2021-01-15T15:00:00Z")
+
+    #expect(try await tool.call(arguments: arguments).value(String.self, forProperty: "status") == "failed")
+    #expect(try await tool.call(arguments: arguments).value(String.self, forProperty: "status") == "success")
+  }
+
   @Test(
     "An end that is only a time is on the day of the start, or after midnight",
     arguments: [
       ("16:30", "2026-12-25 16:30"), ("14:00", "2026-12-25 14:00"), ("00:30", "2026-12-26 00:30"),
       ("00:00", "2026-12-26 00:00"),
+      ("5 PM", "2026-12-25 17:00"), ("90 minutes", "2026-12-25 16:30"), ("for 2 hours", "2026-12-25 17:00"),
+      ("1 hour 30 minutes", "2026-12-25 16:30"), ("1.5 h", "2026-12-25 16:30"),
       ("Sunday 16:00", "2026-12-27 16:00")
     ])
   func endTime(text: String, expected: String) throws {

@@ -298,10 +298,11 @@ public struct RemindersMutationTool: Tool {
       )
     case "complete":
       // The model picks this for some new reminders. Thrown, the error would end the response.
-      if arguments.reminderId.nonBlank == nil, arguments.title != nil, arguments.dueDate != nil {
+      if arguments.reminderId.nonBlank == nil, arguments.title != nil {
         throw ToolMutationOperationError(
           failureDescription: """
             Nothing was saved yet. 'complete' needs the ID of an existing reminder. \
+            To complete one, read the reminders first for its ID. \
             To make a new reminder, call this tool again with exactly the same arguments and the action 'create'.
             """, commitState: .notAttempted)
       }
@@ -662,7 +663,7 @@ private enum RemindersToolDateFormatter {
       text = "\(match.3)-\(match.1)-\(match.2)\(match.4 ?? "")"
     }
     return try ToolDateFormat().date(from: text, relativeTo: now, questioned: questioned)
-      ?? ISO8601DateFormatter().date(from: value)
+      ?? ToolDateFormat().question(ISO8601DateFormatter().date(from: value), value, now: now, questioned)
   }
 
   static func string(from date: Date?) -> String {
