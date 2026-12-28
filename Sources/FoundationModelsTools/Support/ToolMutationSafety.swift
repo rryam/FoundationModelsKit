@@ -85,7 +85,10 @@ public protocol ToolMutationConfirming: Sendable {
 }
 
 /// Adapts an app-owned async closure into a mutation confirmer.
+///
+/// Tools that share a handler also share the memory of what was done, so keep one handler per conversation.
 public struct ToolMutationConfirmationHandler: ToolMutationConfirming {
+  let history = ToolMutationHistory()
   private let handler: @Sendable (ToolMutationRequest) async throws -> ToolMutationDecision
 
   public init(
@@ -179,9 +182,12 @@ public struct ToolMutationOperationError: Error, LocalizedError, Sendable {
 }
 
 /// Executes mutations only after an app-owned confirmer approves the exact request.
+///
+/// A request that repeats a completed mutation gets the detail "Already done" for the person to decide.
 public struct ToolMutationExecutor: Sendable {
   private let confirmer: any ToolMutationConfirming
   private let now: @Sendable () -> Date
+  private let history: ToolMutationHistory
 
   public init(
     confirmer: any ToolMutationConfirming,
@@ -189,6 +195,7 @@ public struct ToolMutationExecutor: Sendable {
   ) {
     self.confirmer = confirmer
     self.now = now
+    self.history = (confirmer as? ToolMutationConfirmationHandler)?.history ?? ToolMutationHistory()
   }
 
   public func execute<Value: Sendable>(
@@ -196,6 +203,10 @@ public struct ToolMutationExecutor: Sendable {
     resourceID: @escaping @Sendable (Value) -> String? = { _ in nil },
     operation: @escaping @Sendable () async throws -> Value
   ) async throws -> ToolMutationExecution<Value> {
+    let originalRequest = request
+    let request = history.begin(originalRequest)
+    var savedReceipt: ToolMutationReceipt?
+    defer { history.end(originalRequest, receipt: savedReceipt) }
     let decision: ToolMutationDecision
 
     do {
@@ -230,6 +241,7 @@ public struct ToolMutationExecutor: Sendable {
         resourceID: resourceID(value) ?? request.resourceID,
         timestamp: now()
       )
+      savedReceipt = receipt
       return ToolMutationExecution(value: value, receipt: receipt)
     } catch let error as ToolMutationOperationError {
       throw failure(
