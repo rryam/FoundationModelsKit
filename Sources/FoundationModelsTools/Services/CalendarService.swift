@@ -103,6 +103,22 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
   }
 }
 
+extension CalendarEventDraft {
+  /// Drafts that were encoded before `isAllDay` existed are timed events.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      title: try container.decode(String.self, forKey: .title),
+      startDate: try container.decode(Date.self, forKey: .startDate),
+      endDate: try container.decode(Date.self, forKey: .endDate),
+      location: try container.decodeIfPresent(String.self, forKey: .location),
+      notes: try container.decodeIfPresent(String.self, forKey: .notes),
+      calendarName: try container.decodeIfPresent(String.self, forKey: .calendarName),
+      isAllDay: try container.decodeIfPresent(Bool.self, forKey: .isAllDay) ?? false
+    )
+  }
+}
+
 public struct CalendarEventChanges: Codable, Hashable, Sendable {
   public let title: String?
   public let startDate: Date?

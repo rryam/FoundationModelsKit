@@ -354,6 +354,17 @@ struct ToolMutationTargetTests {
     }
   }
 
+  @Test("A draft that was encoded before all-day events existed still decodes")
+  func olderDraftDecodes() throws {
+    let older = Data(#"{"title": "Fair", "startDate": 0, "endDate": 3600, "notes": "Bring tickets"}"#.utf8)
+    let draft = try JSONDecoder().decode(CalendarEventDraft.self, from: older)
+    #expect(draft.notes == "Bring tickets")
+    #expect(!draft.isAllDay)
+
+    let allDay = CalendarEventDraft(title: "Fair", startDate: start, endDate: start, isAllDay: true)
+    #expect(try JSONDecoder().decode(CalendarEventDraft.self, from: JSONEncoder().encode(allDay)) == allDay)
+  }
+
   @Test("A new event whose end equals its start lasts one hour")
   func emptyNewEventLastsAnHour() async throws {
     let start = "2999-01-09 15:00:00"
