@@ -384,10 +384,12 @@ struct ToolMutationTargetTests {
   @Test(
     "An all-day event moves to another day, but gets no time",
     arguments: [
-      ("2999-01-12", "all day", true), ("2999-01-12", "", true), ("2999-01-12 00:00", "2999-01-12 00:00", true),
-      ("2999-01-12 15:00", "", false), ("2999-01-12 15:00", "all day", false), ("", "17:00", false)
+      ("2999-01-12", "all day", "2999-01-12"), ("2999-01-12", "", "2999-01-12"),
+      ("2999-01-12 00:00", "2999-01-12 00:00", "2999-01-12"), ("2999-01-12", "2999-01-12", "2999-01-12"),
+      ("2999-01-12", "2999-01-14", "2999-01-14"), ("", "2999-01-10", "2999-01-10"),
+      ("2999-01-12 15:00", "", ""), ("2999-01-12 15:00", "all day", ""), ("", "17:00", "")
     ])
-  func allDayEventMoves(start: String, end: String, isSaved: Bool) async throws {
+  func allDayEventMoves(start: String, end: String, lastDay: String) async throws {
     let format = ToolDateFormat()
     let fair = CalendarEventRecord(
       id: "fair", title: "Fair", startDate: try #require(format.date(from: "2999-01-09")),
@@ -397,10 +399,13 @@ struct ToolMutationTargetTests {
       service: service, confirmation: ScriptedToolMutationConfirmer(.approve)
     ).call(arguments: .init(action: "update", startDate: start, endDate: end, eventId: "fair"))
 
-    #expect(try answer.value(String.self, forProperty: "status") == (isSaved ? "success" : "failed"))
+    #expect(try answer.value(String.self, forProperty: "status") == (lastDay.isEmpty ? "failed" : "success"))
+    if lastDay.isEmpty {
+      #expect(try !answer.value(String.self, forProperty: "message").contains("HH:mm"))
+    }
     let saved = try #require(await service.events().first)
-    #expect(saved.startDate == (isSaved ? format.date(from: "2999-01-12") : fair.startDate))
-    #expect(saved.endDate == (isSaved ? format.date(from: "2999-01-12 23:59:59") : fair.endDate))
+    #expect(saved.startDate == (lastDay.isEmpty || start.isEmpty ? fair.startDate : format.date(from: "2999-01-12")))
+    #expect(saved.endDate == (lastDay.isEmpty ? fair.endDate : format.date(from: "\(lastDay) 23:59:59")))
   }
 
   @Test("A draft that was encoded before all-day events existed still decodes")

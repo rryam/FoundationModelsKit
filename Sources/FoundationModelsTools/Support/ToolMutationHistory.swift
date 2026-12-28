@@ -13,8 +13,9 @@ final class ToolMutationHistory: Sendable {
   private let state = Mutex(State())
 
   /// Notes that `request` is being handled, and returns it with a remark if it repeats another one.
-  func begin(_ request: ToolMutationRequest) -> ToolMutationRequest {
-    let mutation = Mutation(request)
+  /// `plain` is the request that tells repeats apart, and that `end` gets as well.
+  func begin(_ request: ToolMutationRequest, plain: ToolMutationRequest) -> ToolMutationRequest {
+    let mutation = Mutation(plain)
     return state.withLock { state in
       defer { state.pending[mutation, default: 0] += 1 }
       if let last = state.receipts[mutation] { return request.adding(Self.remark(on: last)) }
@@ -85,9 +86,9 @@ private struct Mutation: Hashable {
     let ignored: Set =
       request.resourceID == nil
       ? ["Location", "Notes", "Priority"]
-      : ["Event", "Current Start", "Current End", "Calendar", "Reminder", "Current Due", "List", "All-day"]
+      : ["Event", "Current Start", "Calendar", "Reminder", "Current Due", "List", "All-day"]
     details = request.details.filter { !ignored.contains($0.label) }.map {
-      let words = $0.newValue.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).split(
+      let words = $0.value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).split(
         whereSeparator: \.isWhitespace)
       return ToolMutationDetail(label: $0.label, value: words.joined(separator: " "))
     }
@@ -96,22 +97,6 @@ private struct Mutation: Hashable {
   func overlaps(_ other: Self) -> Bool {
     !Set(details.map(\.label)).isDisjoint(with: other.details.map(\.label))
   }
-}
-
-extension ToolMutationDetail {
-  /// `old → new`, or the value with a remark when it stays the same. A `nil` value is `none`.
-  static func change(_ label: String, from old: String?, to new: String) -> Self {
-    Self(label: label, value: old == new ? new + unchanged : "\(old ?? "none")\(arrow)\(new)")
-  }
-
-  /// The value without what the item is now, which is different when the same change is asked for again.
-  fileprivate var newValue: String {
-    let new = value.range(of: Self.arrow, options: .backwards).map { String(value[$0.upperBound...]) } ?? value
-    return new.hasSuffix(Self.unchanged) ? String(new.dropLast(Self.unchanged.count)) : new
-  }
-
-  private static let arrow = " → "
-  private static let unchanged = " (unchanged)"
 }
 
 private extension ToolMutationRequest {

@@ -223,6 +223,7 @@ public struct CalendarMutationTool: Tool {
 
     return try await executor.execute(
       request,
+      plain: plainRequest(prepared) ?? request,
       resourceID: { $0.occurrenceID },
       operation: {
         try await Self.authorize(service)
@@ -389,12 +390,18 @@ public struct CalendarMutationTool: Tool {
       let event =
         dates.isEmpty
         ? nil : try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil)
-      if let event, event.isAllDay ? dates.contains { format.hasTime($0) || format.needsDay($0) } : isAllDay {
+      if let event, event.isAllDay {
+        let days = try days(arguments, of: event, now: now)
+        return .update(
+          id: eventID,
+          changes: CalendarEventChanges(
+            title: arguments.title, startDate: days.start, endDate: days.end, location: arguments.location,
+            notes: arguments.notes))
+      }
+      if let event, isAllDay {
         throw ToolMutationOperationError(
-          failureDescription: event.isAllDay
-            ? "Nothing was saved yet. '\(event.title)' lasts all day, and this tool cannot give it a time. "
-              + "To move it, send only the day."
-            : "Nothing was saved yet. '\(event.title)' has a time, and this tool cannot make it an all-day event.",
+          failureDescription:
+            "Nothing was saved yet. '\(event.title)' has a time, and this tool cannot make it an all-day event.",
           commitState: .notAttempted)
       }
       if event == nil, isAllDay || dates.first.map(format.needsDay) == true {
@@ -404,15 +411,13 @@ public struct CalendarMutationTool: Tool {
           commitState: .notAttempted)
       }
       let current = event?.startDate
-      let staysAllDay = event?.isAllDay == true
       let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) { text in
         try current.flatMap { format.date(fromTime: text, onDayOf: $0) }
-          ?? format.date(from: text, relativeTo: now, requiresTime: !staysAllDay)
+          ?? format.date(from: text, relativeTo: now, requiresTime: true)
       }
-      // An all-day event keeps its number of days when the end repeats the start.
-      let endDate = try parseOptional(isAllDay ? nil : arguments.endDate, error: .invalidEndDate) {
+      let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate) {
         try format.endDate(from: $0, start: startDate ?? current, relativeTo: now)
-      }.flatMap { staysAllDay && $0 == startDate ? nil : $0 }
+      }
       if let startDate, let endDate, endDate < startDate {
         throw CalendarToolError.endBeforeStart
       }
@@ -429,6 +434,29 @@ public struct CalendarMutationTool: Tool {
     default:
       throw CalendarToolError.invalidMutationAction
     }
+  }
+
+  /// The new first and last day of an all-day event. It keeps its number of days when the end is
+  /// `all day` or repeats the start.
+  private func days(
+    _ arguments: Arguments, of event: CalendarEventRecord, now: Date
+  ) throws -> (start: Date?, end: Date?) {
+    let format = ToolDateFormat()
+    func day(_ text: String?) throws -> Date? {
+      guard let text, !format.isAllDay(text) else { return nil }
+      guard !format.hasTime(text), !format.needsDay(text), let date = try format.date(from: text, relativeTo: now)
+      else {
+        throw format.refusal(
+          "'\(event.title)' lasts all day, and this tool cannot give it a time. "
+            + "Send only days, such as 'Friday' or 'YYYY-MM-DD'.", now: now)
+      }
+      return format.calendar.startOfDay(for: date)
+    }
+    let start = try day(arguments.startDate)
+    let last = try day(arguments.endDate)
+    let end = last.flatMap { $0 == start ? nil : format.calendar.date(byAdding: .day, value: 1, to: $0) }
+    if let start, let end, end <= start { throw CalendarToolError.endBeforeStart }
+    return (start, end.map { $0 - 1 })
   }
 
   private func parseOptional(
@@ -525,6 +553,12 @@ public struct CalendarMutationTool: Tool {
     )
   }
 
+  /// An update with only its new values.
+  private func plainRequest(_ mutation: PreparedMutation) -> ToolMutationRequest? {
+    guard case .update(let id, let changes) = mutation else { return nil }
+    return updateRequest(id: id, changes: changes, event: nil)
+  }
+
   /// The event an update will change, or `nil` when the injected service cannot read events.
   private func currentEvent(
     id: String,
@@ -582,7 +616,9 @@ public struct CalendarMutationTool: Tool {
     func change(_ label: String, _ old: String?, _ new: String?) -> ToolMutationDetail? {
       new.map {
         event == nil
-          ? ToolMutationDetail(label: label, value: $0) : .change(label, from: old.nonBlank, to: $0)
+          ? ToolMutationDetail(label: label, value: $0)
+          : ToolMutationDetail(
+            label: label, value: old == $0 ? "\($0) (unchanged)" : "\(old.nonBlank ?? "none") → \($0)")
       }
     }
     let date = ToolDateFormat().confirmationString
