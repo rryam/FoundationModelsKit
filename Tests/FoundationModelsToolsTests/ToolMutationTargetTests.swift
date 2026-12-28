@@ -206,7 +206,7 @@ struct ToolMutationTargetTests {
     let events = await service.events().sorted { $0.startDate < $1.startDate }
     #expect(events.map(\.title) == ["Standup", "Retro"])
     let request = try #require(await confirmer.requests().first)
-    #expect(request.summary == "Update calendar event 'Standup'")
+    #expect(request.summary.hasPrefix("Change the existing event 'Standup' on "))
     #expect(
       request.details.contains(
         ToolMutationDetail(label: "Current Start", value: ToolDateFormat().confirmationString(from: start + week))))
@@ -230,17 +230,18 @@ struct ToolMutationTargetTests {
     #expect(execution.value.startDate == event.startDate + offset)
     #expect(execution.value.endDate == event.endDate + offset)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "Start", value: format.confirmationString(from: event.startDate + offset))))
-    #expect(details.contains(.init(label: "End", value: format.confirmationString(from: event.endDate + offset))))
+    for (label, date) in [("Start", event.startDate), ("End", event.endDate)] {
+      let (old, new) = (format.confirmationString(from: date), format.confirmationString(from: date + offset))
+      #expect(details.contains(.init(label: label, value: "\(old) → \(new)")))
+    }
   }
 
   @Test(
     "An end equal to the new start keeps the length of a timed event that has one",
-    arguments: [(900.0, false, 900.0), (0.0, false, 0.0), (900.0, true, 0.0)])
-  func emptyLengthIsNoEnd(length: TimeInterval, isAllDay: Bool, expected: TimeInterval) async throws {
+    arguments: [900.0, 0.0])
+  func emptyLengthIsNoEnd(length: TimeInterval) async throws {
     let event = CalendarEventRecord(
-      id: "event", title: "Dentist", startDate: start, endDate: start + length, calendarTitle: "Work",
-      isAllDay: isAllDay)
+      id: "event", title: "Dentist", startDate: start, endDate: start + length, calendarTitle: "Work")
     let confirmer = ScriptedToolMutationConfirmer(.approve)
     let newStart = ToolDateFormat().string(from: start + week)
 
@@ -249,10 +250,11 @@ struct ToolMutationTargetTests {
     ).execute(
       arguments: .init(action: "update", startDate: newStart, endDate: newStart, eventId: "event"))
 
-    let end = start + week + expected
+    let end = start + week + length
     #expect(execution.value.endDate == end)
     let details = try #require(await confirmer.requests().first?.details)
-    #expect(details.contains(.init(label: "End", value: ToolDateFormat().confirmationString(from: end))))
+    let shown = ToolDateFormat().confirmationString(from: end)
+    #expect(details.contains { $0.label == "End" && $0.value.hasSuffix(" → \(shown)") })
   }
 
   @Test("A day in words is written and confirmed with its weekday, and blank arguments are not given")
@@ -342,7 +344,7 @@ struct ToolMutationTargetTests {
 
   @Test("An all-day event is confirmed and saved as one")
   func allDayEvent() async throws {
-    for start in ["2999-01-09", "2999-01-09 00:00"] {
+    for start in ["2999-01-09", "2999-01-09 00:00", "January 9, 2999 12 AM"] {
       let confirmer = ScriptedToolMutationConfirmer(.approve)
       let event = try await CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
         .execute(arguments: .init(action: "create", title: "Fair", startDate: start, endDate: "all day")).value
@@ -352,6 +354,53 @@ struct ToolMutationTargetTests {
       #expect(event.endDate == ToolDateFormat().date(from: "2999-01-09 23:59:59"))
       #expect(await confirmer.requests().first?.details.contains(.init(label: "All-day", value: "Yes")) == true)
     }
+  }
+
+  @Test("An update shows the stored event first, and what each change replaces")
+  func updateShowsWhatItReplaces() async throws {
+    let format = ToolDateFormat()
+    let start = try #require(format.date(from: "2999-01-08 15:00"))
+    let event = CalendarEventRecord(
+      id: "dentist", title: "Dentist", startDate: start, endDate: start + 3_600, calendarTitle: "Work",
+      notes: "Bring the insurance card")
+    let confirmer = ScriptedToolMutationConfirmer(.deny())
+    _ = try? await CalendarMutationTool(
+      service: InMemoryCalendarService(events: [event]), confirmation: confirmer
+    ).execute(
+      arguments: .init(
+        action: "update", title: "Dentist", location: "Room 2", notes: "Team sync scheduled", eventId: "dentist"))
+
+    let request = try #require(await confirmer.requests().first)
+    #expect(request.summary == "Change the existing event 'Dentist' on \(format.confirmationString(from: start))")
+    #expect(
+      request.details.map { "\($0.label): \($0.value)" } == [
+        "Event: Dentist", "Current Start: \(format.confirmationString(from: start))",
+        "Current End: \(format.confirmationString(from: start + 3_600))", "Calendar: Work",
+        "Title: Dentist (unchanged)", "Location: none → Room 2",
+        "Notes: Bring the insurance card → Team sync scheduled"
+      ])
+  }
+
+  @Test(
+    "An all-day event moves to another day, but gets no time",
+    arguments: [
+      ("2999-01-12", "all day", true), ("2999-01-12", "", true), ("2999-01-12 00:00", "2999-01-12 00:00", true),
+      ("2999-01-12 15:00", "", false), ("2999-01-12 15:00", "all day", false), ("", "17:00", false)
+    ])
+  func allDayEventMoves(start: String, end: String, isSaved: Bool) async throws {
+    let format = ToolDateFormat()
+    let fair = CalendarEventRecord(
+      id: "fair", title: "Fair", startDate: try #require(format.date(from: "2999-01-09")),
+      endDate: try #require(format.date(from: "2999-01-09 23:59:59")), calendarTitle: "Work", isAllDay: true)
+    let service = InMemoryCalendarService(events: [fair])
+    let answer = try await CalendarMutationTool(
+      service: service, confirmation: ScriptedToolMutationConfirmer(.approve)
+    ).call(arguments: .init(action: "update", startDate: start, endDate: end, eventId: "fair"))
+
+    #expect(try answer.value(String.self, forProperty: "status") == (isSaved ? "success" : "failed"))
+    let saved = try #require(await service.events().first)
+    #expect(saved.startDate == (isSaved ? format.date(from: "2999-01-12") : fair.startDate))
+    #expect(saved.endDate == (isSaved ? format.date(from: "2999-01-12 23:59:59") : fair.endDate))
   }
 
   @Test("A draft that was encoded before all-day events existed still decodes")

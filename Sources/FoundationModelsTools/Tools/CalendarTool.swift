@@ -385,24 +385,34 @@ public struct CalendarMutationTool: Tool {
         throw CalendarToolError.noChanges
       }
       // A time without a day is on the day of the event, and a length alone counts from its start.
-      let needsEvent = (arguments.startDate ?? arguments.endDate).map(format.needsDay) == true
+      let dates = [arguments.startDate, arguments.endDate].compactMap { $0 }
       let event =
-        needsEvent ? try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil) : nil
-      if isAllDay || event?.isAllDay == true || needsEvent && event == nil {
+        dates.isEmpty
+        ? nil : try await currentEvent(id: eventID, changes: CalendarEventChanges(), calendarName: nil)
+      if let event, event.isAllDay ? dates.contains { format.hasTime($0) || format.needsDay($0) } : isAllDay {
         throw ToolMutationOperationError(
-          failureDescription: isAllDay || event != nil
-            ? "Nothing was saved yet. This tool cannot change an event between all-day and timed."
-            : "Nothing was saved yet. The event cannot be read, so send its day with the start and the end.",
+          failureDescription: event.isAllDay
+            ? "Nothing was saved yet. '\(event.title)' lasts all day, and this tool cannot give it a time. "
+              + "To move it, send only the day."
+            : "Nothing was saved yet. '\(event.title)' has a time, and this tool cannot make it an all-day event.",
+          commitState: .notAttempted)
+      }
+      if event == nil, isAllDay || dates.first.map(format.needsDay) == true {
+        throw ToolMutationOperationError(
+          failureDescription:
+            "Nothing was saved yet. The event cannot be read, so send its day with the start and the end.",
           commitState: .notAttempted)
       }
       let current = event?.startDate
+      let staysAllDay = event?.isAllDay == true
       let startDate = try parseOptional(arguments.startDate, error: .invalidStartDate) { text in
         try current.flatMap { format.date(fromTime: text, onDayOf: $0) }
-          ?? format.date(from: text, relativeTo: now, requiresTime: true)
+          ?? format.date(from: text, relativeTo: now, requiresTime: !staysAllDay)
       }
-      let endDate = try parseOptional(arguments.endDate, error: .invalidEndDate) {
+      // An all-day event keeps its number of days when the end repeats the start.
+      let endDate = try parseOptional(isAllDay ? nil : arguments.endDate, error: .invalidEndDate) {
         try format.endDate(from: $0, start: startDate ?? current, relativeTo: now)
-      }
+      }.flatMap { staysAllDay && $0 == startDate ? nil : $0 }
       if let startDate, let endDate, endDate < startDate {
         throw CalendarToolError.endBeforeStart
       }
@@ -495,19 +505,22 @@ public struct CalendarMutationTool: Tool {
     changes: CalendarEventChanges,
     event: CalendarEventRecord?
   ) -> ToolMutationRequest {
+    let format = ToolDateFormat()
     let current = event.map {
       [
         ToolMutationDetail(label: "Event", value: $0.title),
-        ToolMutationDetail(
-          label: "Current Start", value: ToolDateFormat().confirmationString(from: $0.startDate)),
+        ToolMutationDetail(label: "Current Start", value: format.confirmationString(from: $0.startDate)),
+        ToolMutationDetail(label: "Current End", value: format.confirmationString(from: $0.endDate)),
         ToolMutationDetail(label: "Calendar", value: $0.calendarTitle)
       ]
     }
     return ToolMutationRequest(
       toolName: name,
       action: "update",
-      summary: "Update calendar event '\(event?.title ?? id)'",
-      details: (current ?? []) + mutationDetails(for: changes),
+      summary: event.map {
+        "Change the existing event '\($0.title)' on \(format.confirmationString(from: $0.startDate))"
+      } ?? "Change the existing event '\(id)', which cannot be shown",
+      details: (current ?? []) + mutationDetails(for: changes, event: event),
       resourceID: id
     )
   }
@@ -562,17 +575,23 @@ public struct CalendarMutationTool: Tool {
     ].compactMap { $0 }
   }
 
-  private func mutationDetails(for changes: CalendarEventChanges) -> [ToolMutationDetail] {
-    [
-      optionalDetail(label: "Title", value: changes.title),
-      changes.startDate.map {
-        ToolMutationDetail(label: "Start", value: ToolDateFormat().confirmationString(from: $0))
-      },
-      changes.endDate.map {
-        ToolMutationDetail(label: "End", value: ToolDateFormat().confirmationString(from: $0))
-      },
-      optionalDetail(label: "Location", value: changes.location),
-      optionalDetail(label: "Notes", value: changes.notes)
+  /// Each change beside what the stored event has now, if it can be read.
+  private func mutationDetails(
+    for changes: CalendarEventChanges, event: CalendarEventRecord?
+  ) -> [ToolMutationDetail] {
+    func change(_ label: String, _ old: String?, _ new: String?) -> ToolMutationDetail? {
+      new.map {
+        event == nil
+          ? ToolMutationDetail(label: label, value: $0) : .change(label, from: old.nonBlank, to: $0)
+      }
+    }
+    let date = ToolDateFormat().confirmationString
+    return [
+      change("Title", event?.title, changes.title),
+      change("Start", (event?.startDate).map(date), changes.startDate.map(date)),
+      change("End", (event?.endDate).map(date), changes.endDate.map(date)),
+      change("Location", event?.location, changes.location),
+      change("Notes", event?.notes, changes.notes)
     ].compactMap { $0 }
   }
 
