@@ -87,6 +87,48 @@ func overflowDoesNotRepeatTools(streaming: Bool) async throws {
     #expect(await tool.log.titles.count == 2)
 }
 
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
+@Test("A new message ends the recovery of the one before it, also while tool results are measured")
+@MainActor
+func newMessageEndsToolTurnRecovery() async throws {
+    let engine = FoundationModelConversationEngine(
+        configuration: FoundationModelConversationConfiguration(
+            baseInstructions: "Help.",
+            summaryInstructions: "Summarize.",
+            summaryPromptPreamble: "Summary:",
+            conversationUserLabel: "User:",
+            conversationAssistantLabel: "Assistant:",
+            continuationNote: "Continue."
+        )
+    )
+    engine.conversationSummaryOverride = { _ in
+        FoundationModelConversationSummary(summary: "Nothing yet.", keyTopics: [], userPreferences: [])
+    }
+    engine.responseOverride = { prompt, _ in
+        guard prompt == "First" else {
+            try await Task.sleep(for: .milliseconds(200))
+            return prompt
+        }
+        engine.session.transcript = Transcript(entries: Array(engine.session.transcript) + [
+            .prompt(.init(segments: [.text(.init(content: prompt))])),
+            .toolCalls(.init(id: "calls", [])),
+            .toolOutput(.init(id: "output", toolName: "createEvent", segments: [.text(.init(content: "Created."))]))
+        ])
+        throw LanguageModelSession.GenerationError.exceededContextWindowSize(.init(debugDescription: "Test"))
+    }
+    var second: Task<String, any Error>?
+    engine.onStateChange = {
+        // The summary is in place, and the first message measures its tool results next.
+        guard engine.sessionCount == 2, second == nil else { return }
+        second = Task { try await engine.sendMessage("Second") }
+    }
+
+    await #expect(throws: CancellationError.self) { try await engine.sendMessage("First") }
+
+    #expect(try await second?.value == "Second")
+    #expect(!engine.session.transcript.contains { if case .toolOutput = $0 { true } else { false } })
+}
+
 @Test("A tracked tool that ran before the context overflow ends the message with the error")
 @MainActor
 func overflowAfterTrackedToolEndsMessage() async throws {
