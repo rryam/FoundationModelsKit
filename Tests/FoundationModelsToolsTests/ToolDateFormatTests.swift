@@ -136,13 +136,16 @@ struct ToolDateFormatTests {
       ("00:00", "2026-12-26 00:00"),
       ("5 PM", "2026-12-25 17:00"), ("90 minutes", "2026-12-25 16:30"), ("for 2 hours", "2026-12-25 17:00"),
       ("1 hour 30 minutes", "2026-12-25 16:30"), ("1.5 h", "2026-12-25 16:30"),
+      ("17h", "2026-12-25 17:00"), ("17 h", "2026-12-25 17:00"), ("17h30", "2026-12-25 17:30"),
+      ("2h", "2026-12-25 17:00"), ("1h30", "2026-12-25 16:30"), ("90 min", "2026-12-25 16:30"),
+      ("14h", nil), ("13 h", nil), ("14h30", nil), ("for 17h", nil),
       ("Sunday 16:00", "2026-12-27 16:00")
-    ])
-  func endTime(text: String, expected: String) throws {
+    ] as [(String, String?)])
+  func endTime(text: String, expected: String?) throws {
     let format = ToolDateFormat()
     let now = try #require(format.date(from: "2026-12-24 10:00"))
     let start = format.date(from: "2026-12-25 15:00")
-    #expect(try format.endDate(from: text, start: start, relativeTo: now) == format.date(from: expected))
+    #expect(try format.endDate(from: text, start: start, relativeTo: now) == expected.flatMap { format.date(from: $0) })
     let morning = format.date(from: "2026-12-25 09:00")
     #expect(try format.endDate(from: "00:00", start: morning, relativeTo: now) == format.date(from: "2026-12-26"))
   }

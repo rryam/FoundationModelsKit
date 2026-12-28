@@ -94,8 +94,11 @@ extension ToolDateFormat {
 
   /// Parses what `date(from:relativeTo:requiresTime:)` does, and a time on the day of `start`.
   /// Midnight, and a time more than twelve hours before the start, are on the next day.
-  /// A length such as `90 minutes` counts from `start`.
+  /// A length such as `90 minutes` counts from `start`, and `17h` is a time if it can be one.
   func endDate(from text: String, start: Date?, relativeTo now: Date) throws -> Date? {
+    if let start, text.lowercased().contains(/\d ?h(?![a-z])/) {
+      return endDate(fromHours: text, start: start)
+    }
     if let start, let length = length(from: text) { return start.addingTimeInterval(length) }
     guard let start, let end = date(fromTime: text, onDayOf: start) else {
       return try date(from: text, relativeTo: now, requiresTime: true)
@@ -105,6 +108,19 @@ extension ToolDateFormat {
     return calendar.date(byAdding: .day, value: 1, to: start).flatMap {
       date(fromTime: text, onDayOf: $0)
     }
+  }
+
+  /// Parses `17h`, `17 h` and `17h30` as the time on the day of `start` if that is later, otherwise as a
+  /// length of up to twelve hours. Up to `5h30` it is always a length.
+  private func endDate(fromHours text: String, start: Date) -> Date? {
+    let text = text.trimmingCharacters(in: .whitespaces).lowercased()
+    let match = text.wholeMatch(of: /(\d{1,2}) ?h ?([0-5]\d)?/)
+    if let match, let hour = Int(match.1), hour > 5,
+      let end = date(fromTime: "\(hour):\(match.2 ?? "00")", onDayOf: start), end > start {
+      return end
+    }
+    let length = length(from: match?.2 == nil ? text : text + "m")
+    return length.flatMap { $0 > 43_200 ? nil : start.addingTimeInterval($0) }
   }
 
   /// Parses `HH:mm[:ss]`.
