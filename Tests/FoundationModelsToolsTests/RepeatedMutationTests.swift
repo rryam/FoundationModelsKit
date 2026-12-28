@@ -59,18 +59,56 @@ struct RepeatedMutationTests {
     #expect(await approvals.remarks.map { $0 != nil } == [false, true, false, false])
   }
 
-  @Test("A reminder that was deleted can be created again without a remark")
+  @Test("An event that may have been saved gets a careful remark")
+  func uncertainEvent() async throws {
+    let approvals = Approvals()
+    let service = InMemoryCalendarService()
+    let tool = CalendarMutationTool(service: service, confirmation: approvals.handler)
+    let create = CalendarMutationTool.Arguments(
+      action: "create", title: "Dentist", startDate: "2030-01-02 15:00:00")
+
+    await service.setNextMutationFailure(
+      ToolMutationOperationError(failureDescription: "Lost connection", commitState: .unknown))
+    await #expect(throws: ToolMutationExecutionError.self) { try await tool.execute(arguments: create) }
+    _ = try await tool.execute(arguments: create)
+
+    #expect(await approvals.remarks.last??.hasPrefix("May already be done: Tried today at ") == true)
+  }
+
+  @Test("After a move an event can be created at its old time without a remark, after a new note it can't")
+  func recreatedAfterUpdate() async throws {
+    let approvals = Approvals()
+    let tool = CalendarMutationTool(service: InMemoryCalendarService(), confirmation: approvals.handler)
+    let create = CalendarMutationTool.Arguments(
+      action: "create", title: "Dentist", startDate: "2030-01-02 15:00:00")
+
+    let id = try await tool.execute(arguments: create).value.occurrenceID
+    _ = try await tool.execute(arguments: .init(action: "update", notes: "Bring the card", eventId: id))
+    let secondID = try await tool.execute(arguments: create).value.occurrenceID
+    for eventID in [id, secondID] {
+      _ = try await tool.execute(
+        arguments: .init(action: "update", startDate: "2030-01-02 16:00:00", eventId: eventID))
+    }
+    _ = try await tool.execute(arguments: create)
+
+    #expect(await approvals.remarks.map { $0 != nil } == [false, false, true, false, false, false])
+  }
+
+  @Test("A reminder can be created again without a remark once all equal ones are deleted")
   func recreatedReminder() async throws {
     let approvals = Approvals()
     let tool = RemindersMutationTool(service: InMemoryRemindersService(), confirmation: approvals.handler)
     let create = RemindersMutationTool.Arguments(action: "create", title: "Buy milk", priority: "low")
 
-    _ = try await tool.execute(arguments: create)
-    let id = try await tool.execute(arguments: create).value.id
-    _ = try await tool.execute(arguments: .init(action: "delete", reminderId: id))
+    let first = try await tool.execute(arguments: create).value.id
+    let second = try await tool.execute(arguments: create).value.id
+    _ = try await tool.execute(arguments: .init(action: "delete", reminderId: second))
+    let third = try await tool.execute(arguments: create).value.id
+    _ = try await tool.execute(arguments: .init(action: "delete", reminderId: first))
+    _ = try await tool.execute(arguments: .init(action: "delete", reminderId: third))
     _ = try await tool.execute(arguments: create)
 
-    #expect(await approvals.remarks.map { $0 != nil } == [false, true, false, false])
+    #expect(await approvals.remarks.map { $0 != nil } == [false, true, false, true, false, false, false])
   }
 
   @Test("Of two equal parallel requests, one says that it is repeated")
@@ -105,7 +143,7 @@ private actor Approvals {
   }
 
   private func answer(_ request: ToolMutationRequest) async -> ToolMutationDecision {
-    let remark = request.details.first { ["Already done", "Repeated"].contains($0.label) }
+    let remark = request.details.first { ["Already done", "May already be done", "Repeated"].contains($0.label) }
     remarks.append(remark.map { "\($0.label): \($0.value)" })
     while waitsForSecond, remarks.count < 2 { await Task.yield() }
     return answers.isEmpty ? .approved() : answers.removeFirst()

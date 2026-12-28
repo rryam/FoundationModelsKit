@@ -205,8 +205,8 @@ public struct ToolMutationExecutor: Sendable {
   ) async throws -> ToolMutationExecution<Value> {
     let originalRequest = request
     let request = history.begin(originalRequest)
-    var savedReceipt: ToolMutationReceipt?
-    defer { history.end(originalRequest, receipt: savedReceipt) }
+    var operationReceipt: ToolMutationReceipt?
+    defer { history.end(originalRequest, receipt: operationReceipt) }
     let decision: ToolMutationDecision
 
     do {
@@ -241,20 +241,17 @@ public struct ToolMutationExecutor: Sendable {
         resourceID: resourceID(value) ?? request.resourceID,
         timestamp: now()
       )
-      savedReceipt = receipt
+      operationReceipt = receipt
       return ToolMutationExecution(value: value, receipt: receipt)
-    } catch let error as ToolMutationOperationError {
-      throw failure(
-        request: request,
-        message: error.failureDescription,
-        commitState: error.commitState
-      )
     } catch {
-      throw failure(
+      let operationError = error as? ToolMutationOperationError
+      let failure = failure(
         request: request,
-        message: error.localizedDescription,
-        commitState: .unknown
+        message: operationError?.failureDescription ?? error.localizedDescription,
+        commitState: operationError?.commitState ?? .unknown
       )
+      operationReceipt = failure.receipt
+      throw failure
     }
   }
 

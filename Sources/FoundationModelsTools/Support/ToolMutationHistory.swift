@@ -1,10 +1,12 @@
 import Foundation
 import Synchronization
 
-/// The mutations that were approved and saved, so that a repeated request can say so to the person.
+/// The mutations that were saved, or may have been, so that a repeated request can say so to the person.
 final class ToolMutationHistory: Sendable {
   private struct State {
-    var completed: [Mutation: (action: String, date: Date, resourceID: String?)] = [:]
+    var receipts: [Mutation: ToolMutationReceipt] = [:]
+    /// The items that a mutation made and that are still like that. An approved repeat adds one.
+    var items: [Mutation: Set<String>] = [:]
     var pending: [Mutation: Int] = [:]
   }
 
@@ -15,10 +17,7 @@ final class ToolMutationHistory: Sendable {
     let mutation = Mutation(request)
     return state.withLock { state in
       defer { state.pending[mutation, default: 0] += 1 }
-      if let last = state.completed[mutation] {
-        return request.adding(
-          ToolMutationDetail(label: "Already done", value: Self.description(of: last.action, at: last.date)))
-      }
+      if let last = state.receipts[mutation] { return request.adding(Self.remark(on: last)) }
       if state.pending[mutation, default: 0] > 0 {
         return request.adding(
           ToolMutationDetail(label: "Repeated", value: "The same request is already being handled"))
@@ -27,36 +26,47 @@ final class ToolMutationHistory: Sendable {
     }
   }
 
-  /// `receipt` is `nil` if nothing was saved.
   func end(_ request: ToolMutationRequest, receipt: ToolMutationReceipt?) {
     let mutation = Mutation(request)
     state.withLock { state in
       state.pending[mutation, default: 1] -= 1
       if state.pending[mutation] == 0 { state.pending[mutation] = nil }
-      guard let receipt else { return }
-      if request.isDestructive {
-        // What is deleted can be created again without a remark.
-        state.completed = state.completed.filter { $0.value.resourceID != receipt.resourceID }
-      } else if request.resourceID != nil {
-        // A later change of the same item replaces the earlier one.
-        state.completed = state.completed.filter { $0.key.resourceID != request.resourceID }
+      switch receipt?.commitState {
+      case .committed:
+        if let id = receipt?.resourceID ?? request.resourceID {
+          for (earlier, ids) in state.items
+          where ids.contains(id) && (request.isDestructive || earlier.overlaps(mutation)) {
+            state.items[earlier]?.remove(id)
+            if ids.count == 1 { state.receipts[earlier] = nil }
+          }
+          state.items[mutation, default: []].insert(id)
+        }
+        state.receipts[mutation] = receipt
+      case .unknown where state.receipts[mutation] == nil:
+        state.receipts[mutation] = receipt
+      case .unknown, .notAttempted, .notCommitted, nil:
+        break
       }
-      state.completed[mutation] = (request.action, receipt.timestamp, receipt.resourceID)
     }
   }
 
-  private static func description(of action: String, at date: Date) -> String {
+  private static func remark(on receipt: ToolMutationReceipt) -> ToolMutationDetail {
+    let date = receipt.timestamp
+    let time = date.formatted(date: .omitted, time: .shortened)
+    let day = Calendar.current.isDateInToday(date) ? "today" : "on \(date.formatted(.iso8601.year().month().day()))"
+    guard receipt.commitState == .committed else {
+      return ToolMutationDetail(
+        label: "May already be done", value: "Tried \(day) at \(time), without a clear result")
+    }
     let verb =
-      switch action {
+      switch receipt.request.action {
       case "create": "Created"
       case "update": "Updated"
       case "complete": "Completed"
       case "delete": "Deleted"
       default: "Done"
       }
-    let time = date.formatted(date: .omitted, time: .shortened)
-    let day = Calendar.current.isDateInToday(date) ? "today" : "on \(date.formatted(.iso8601.year().month().day()))"
-    return "\(verb) \(day) at \(time)"
+    return ToolMutationDetail(label: "Already done", value: "\(verb) \(day) at \(time)")
   }
 }
 
@@ -75,12 +85,16 @@ private struct Mutation: Hashable {
     let ignored: Set =
       request.resourceID == nil
       ? ["Location", "Notes", "Priority"]
-      : ["Event", "Current Start", "Calendar", "Reminder", "Current Due", "List"]
+      : ["Event", "Current Start", "Calendar", "Reminder", "Current Due", "List", "All-day"]
     details = request.details.filter { !ignored.contains($0.label) }.map {
       let words = $0.value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).split(
         whereSeparator: \.isWhitespace)
       return ToolMutationDetail(label: $0.label, value: words.joined(separator: " "))
     }
+  }
+
+  func overlaps(_ other: Self) -> Bool {
+    !Set(details.map(\.label)).isDisjoint(with: other.details.map(\.label))
   }
 }
 
