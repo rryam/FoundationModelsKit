@@ -438,6 +438,8 @@ Calendar and Reminders use four public boundaries:
 3. `ToolMutationConfirming` belongs to the host app and reviews the exact `ToolMutationRequest` immediately before execution.
 4. Every executed mutation returns a typed `ToolMutationReceipt`, including the committed resource identifier. Failures throw `ToolMutationExecutionError` with the same receipt.
 
+A request that repeats a completed mutation, for example because a stopped message is sent again, carries an "Already done" detail with the time. It still needs a decision, so show `request.details` to the person. Tools that share a `ToolMutationConfirmationHandler` share this memory, also when they are created again; with your own `ToolMutationConfirming` type it lasts as long as the tool. It is not saved between launches.
+
 EventKit gives every occurrence of a repeating event the same identifier. The tools therefore return `CalendarEventRecord.occurrenceID` as the event ID, and updating a repeating event with its bare `id` is refused. An occurrence is found by its ID up to two years from its original date.
 
 A calendar or reminder list name that does not exist fails instead of falling back to the default, and the error text lists the names of the writable ones. An update cannot move an event or reminder: naming a calendar or list other than its current one fails before confirmation. The model sees these texts only if your app passes the error back to it; otherwise the error ends the response.

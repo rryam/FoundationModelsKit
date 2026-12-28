@@ -729,7 +729,8 @@ private extension FoundationModelConversationEngine {
         if toolsRan {
             // The tools must not run a second time, because they can have side effects.
             guard let answerOnly = try? (generationOptions ?? .init()).disallowingTools(),
-                  let retryPrompt = await continueToolTurn(toolTurn) else { throw overflow }
+                  let retryPrompt = try await runActiveTask({ try await self.continueToolTurn(toolTurn) })
+            else { throw overflow }
             try checkNotReset(since: resetID)
             generationOptions = answerOnly
             userMessage = retryPrompt
@@ -762,7 +763,7 @@ private extension FoundationModelConversationEngine {
 
     /// Adds a turn whose tools have already run to the session, and returns the prompt that gets its answer.
     /// Long tool results are shortened to fit.
-    func continueToolTurn(_ turn: [Transcript.Entry]) async -> String? {
+    func continueToolTurn(_ turn: [Transcript.Entry]) async throws -> String? {
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *), !turn.isEmpty {
             let session = session
@@ -782,6 +783,7 @@ private extension FoundationModelConversationEngine {
                 prompt += " They were too long, so only the first part is shown. "
                     + "Say that your answer covers only that part, and do not count its items as the total."
             }
+            try Task.checkCancellation()
             session.transcript = Transcript(entries: Array(session.transcript) + entries)
             return prompt
         }
