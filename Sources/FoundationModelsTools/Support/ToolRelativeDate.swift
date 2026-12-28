@@ -119,6 +119,11 @@ extension ToolDateFormat {
     length(from: text) != nil || in24Hours(text.lowercased()).contains(/^\s*\d{1,2}:/)
   }
 
+  /// Whether the text has a time other than midnight.
+  func hasTime(_ text: String?) -> Bool {
+    text.map { in24Hours($0.lowercased()).contains(/\d:\d{2}/) && !$0.contains(/\b0?0:00/) } ?? false
+  }
+
   func isAllDay(_ text: String?) -> Bool {
     text?.lowercased().wholeMatch(of: /\s*(?:all|whole|full)[ -]day\s*/) != nil
   }

@@ -1,5 +1,4 @@
 import Foundation
-import FoundationModels
 import FoundationModelsToolsTestSupport
 import Testing
 
@@ -327,7 +326,9 @@ struct ToolMutationTargetTests {
 
   @Test(
     "The answer says when a new event got no end",
-    arguments: [("90 minutes", 90, false), ("17:00", 120, false), ("none", 60, true), ("15:00", 60, true)])
+    arguments: [
+      ("90 minutes", 90, false), ("17:00", 120, false), ("none", 60, true), ("15:00", 60, true), ("all day", 60, true)
+    ])
   func endOfNewEvent(end: String, minutes: Double, isDefault: Bool) async throws {
     let service = InMemoryCalendarService()
     let answer = try await CalendarMutationTool(
@@ -339,9 +340,9 @@ struct ToolMutationTargetTests {
     #expect(try answer.value(String.self, forProperty: "message").contains("no end was given") == isDefault)
   }
 
-  @Test("An all-day event is confirmed and saved as one, with or without a time")
+  @Test("An all-day event is confirmed and saved as one")
   func allDayEvent() async throws {
-    for start in ["2999-01-09", "2999-01-09 15:00"] {
+    for start in ["2999-01-09", "2999-01-09 00:00"] {
       let confirmer = ScriptedToolMutationConfirmer(.approve)
       let event = try await CalendarMutationTool(service: InMemoryCalendarService(), confirmation: confirmer)
         .execute(arguments: .init(action: "create", title: "Fair", startDate: start, endDate: "all day")).value
@@ -351,17 +352,6 @@ struct ToolMutationTargetTests {
       #expect(event.endDate == ToolDateFormat().date(from: "2999-01-09 23:59:59"))
       #expect(await confirmer.requests().first?.details.contains(.init(label: "All-day", value: "Yes")) == true)
     }
-  }
-
-  @Test("The model has to say whether the person named an end")
-  func endIsRequired() throws {
-    let tool = CalendarMutationTool(
-      service: InMemoryCalendarService(), confirmation: ScriptedToolMutationConfirmer(.approve))
-    let schema = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tool.parameters)) as? [String: Any]
-    #expect(Set(schema?["required"] as? [String] ?? []) == ["action", "endDate"])
-
-    let content = GeneratedContent(properties: ["action": "create", "endDate": "none"])
-    #expect(try CalendarMutationTool.Arguments(content).endDate == "none")
   }
 
   @Test("A new event whose end equals its start lasts one hour")

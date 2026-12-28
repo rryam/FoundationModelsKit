@@ -142,10 +142,19 @@ public struct CalendarMutationTool: Tool {
     @Guide(description: "Event title for creating or updating")
     public var title: String?
 
-    @Guide(description: CalendarMutationSchema.start)
+    @Guide(
+      description: """
+        Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
+        and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00' \
+        or 'day 2 15:00'. Do not work out the date
+        """)
     public var startDate: String?
 
-    @Guide(description: CalendarMutationSchema.end)
+    @Guide(
+      description: """
+        End as 'HH:mm', or the length such as '45 minutes' or 'all day', needed when the person names one. \
+        In the same form as startDate if it is on another day. 'none' if the person named neither
+        """)
     public var endDate: String?
 
     @Guide(description: "Event location")
@@ -180,8 +189,6 @@ public struct CalendarMutationTool: Tool {
       self.eventId = eventId
     }
   }
-
-  public var parameters: GenerationSchema { CalendarMutationSchema.generationSchema }
 
   private enum PreparedMutation: Sendable {
     case create(CalendarEventDraft)
@@ -281,7 +288,7 @@ public struct CalendarMutationTool: Tool {
     let action = execution.receipt.request.action
     return GeneratedContent(properties: [
       "status": "success",
-      "message": action == "create" ? created(event, end: arguments.endDate) : "Event updated successfully",
+      "message": action == "create" ? created(event, end: end(arguments)) : "Event updated successfully",
       "receiptId": execution.receipt.request.id.uuidString,
       "receiptStatus": execution.receipt.status.rawValue,
       "commitState": execution.receipt.commitState.rawValue,
@@ -292,6 +299,13 @@ public struct CalendarMutationTool: Tool {
       "location": event.location ?? "",
       "calendar": event.calendarTitle
     ])
+  }
+
+  /// The end that the model named. It also says `all day` for an event at a time that got no end.
+  private func end(_ arguments: Arguments) -> String? {
+    guard let end = arguments.endDate.nonBlank, !["none", "null"].contains(end.lowercased()) else { return nil }
+    let format = ToolDateFormat()
+    return format.isAllDay(end) && format.hasTime(arguments.startDate) ? nil : end
   }
 
   /// Says which length was saved, so that the model does not claim another one.
@@ -311,7 +325,7 @@ public struct CalendarMutationTool: Tool {
     let now = now()
     let arguments = Arguments(
       action: arguments.action, title: arguments.title.nonBlank, startDate: arguments.startDate.nonBlank,
-      endDate: arguments.endDate.nonBlank.flatMap { ["none", "null"].contains($0.lowercased()) ? nil : $0 },
+      endDate: end(arguments),
       location: arguments.location.nonBlank,
       notes: arguments.notes.nonBlank, calendarName: arguments.calendarName.nonBlank, eventId: arguments.eventId)
     let format = ToolDateFormat()
@@ -565,45 +579,6 @@ public struct CalendarMutationTool: Tool {
   private func optionalDetail(label: String, value: String?) -> ToolMutationDetail? {
     value.map { ToolMutationDetail(label: label, value: $0) }
   }
-}
-
-/// What the model fills in for `CalendarMutationTool`. Unlike in `Arguments`, the end is required, because
-/// the model often leaves out an optional end that the person did name.
-@Generable
-struct CalendarMutationSchema {
-  static let start = """
-    Start as 'YYYY-MM-DD HH:mm' if the person gave a full date, otherwise the day in English \
-    and the time: 'today 15:00', 'tomorrow 15:00', 'day after tomorrow 15:00', 'Friday 15:00' \
-    or 'day 2 15:00'. Do not work out the date
-    """
-  static let end = """
-    The end or the length as the person said it: '17:00', '90 minutes', 'all day', or 'Sunday 17:00' on another day. \
-    'none' if the person named neither
-    """
-
-  @Guide(description: "'create' for a new event; 'update' only for one that already exists")
-  var action: String
-
-  @Guide(description: "Event title for creating or updating")
-  var title: String?
-
-  @Guide(description: CalendarMutationSchema.start)
-  var startDate: String?
-
-  @Guide(description: CalendarMutationSchema.end)
-  var endDate: String
-
-  @Guide(description: "Event location")
-  var location: String?
-
-  @Guide(description: "Event notes")
-  var notes: String?
-
-  @Guide(description: "Calendar name, only if the person named one; leave it out for the default calendar")
-  var calendarName: String?
-
-  @Guide(description: "Event identifier for the update action")
-  var eventId: String?
 }
 
 /// Backward-compatible combined Calendar tool. New code should register split read and mutation tools.
