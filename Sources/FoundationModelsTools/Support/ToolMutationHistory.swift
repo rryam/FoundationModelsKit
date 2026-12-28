@@ -13,8 +13,9 @@ final class ToolMutationHistory: Sendable {
   private let state = Mutex(State())
 
   /// Notes that `request` is being handled, and returns it with a remark if it repeats another one.
-  func begin(_ request: ToolMutationRequest) -> ToolMutationRequest {
-    let mutation = Mutation(request)
+  /// `plain` is the request that tells repeats apart, and that `end` gets as well.
+  func begin(_ request: ToolMutationRequest, plain: ToolMutationRequest) -> ToolMutationRequest {
+    let mutation = Mutation(plain)
     return state.withLock { state in
       defer { state.pending[mutation, default: 0] += 1 }
       if let last = state.receipts[mutation] { return request.adding(Self.remark(on: last)) }

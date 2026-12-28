@@ -82,6 +82,7 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
   public let location: String?
   public let notes: String?
   public let calendarName: String?
+  public let isAllDay: Bool
 
   public init(
     title: String,
@@ -89,7 +90,8 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
     endDate: Date,
     location: String? = nil,
     notes: String? = nil,
-    calendarName: String? = nil
+    calendarName: String? = nil,
+    isAllDay: Bool = false
   ) {
     self.title = title
     self.startDate = startDate
@@ -97,6 +99,23 @@ public struct CalendarEventDraft: Codable, Hashable, Sendable {
     self.location = location
     self.notes = notes
     self.calendarName = calendarName
+    self.isAllDay = isAllDay
+  }
+}
+
+extension CalendarEventDraft {
+  /// Drafts that were encoded before `isAllDay` existed are timed events.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      title: try container.decode(String.self, forKey: .title),
+      startDate: try container.decode(Date.self, forKey: .startDate),
+      endDate: try container.decode(Date.self, forKey: .endDate),
+      location: try container.decodeIfPresent(String.self, forKey: .location),
+      notes: try container.decodeIfPresent(String.self, forKey: .notes),
+      calendarName: try container.decodeIfPresent(String.self, forKey: .calendarName),
+      isAllDay: try container.decodeIfPresent(Bool.self, forKey: .isAllDay) ?? false
+    )
   }
 }
 
@@ -212,6 +231,7 @@ public actor EventKitCalendarService: CalendarReading, CalendarMutating {
     event.title = draft.title
     event.startDate = draft.startDate
     event.endDate = draft.endDate
+    event.isAllDay = draft.isAllDay
     event.location = draft.location
     event.notes = draft.notes
     event.calendar = try calendar(named: draft.calendarName)

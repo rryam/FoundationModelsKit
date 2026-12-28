@@ -157,7 +157,7 @@ struct ToolMutationSafetyTests {
         arguments: .init(
           action: "create",
           title: "Must not be written",
-          startDate: "2028-01-09 10:00:00"
+          startDate: "2999-01-09 10:00:00"
         )
       )
       Issue.record("Expected explicit confirmation to be required")
@@ -302,7 +302,7 @@ struct ToolMutationSafetyTests {
       arguments: .init(
         action: "create",
         title: "Verify release",
-        dueDate: "2028-01-09 10:00:00",
+        dueDate: "2999-01-09 10:00:00",
         priority: "high",
         listName: "Work"
       )
@@ -489,8 +489,8 @@ struct ToolMutationSafetyTests {
     .init(
       action: "create",
       title: "Safety review",
-      startDate: "2028-01-09 10:00:00",
-      endDate: "2028-01-09 11:00:00",
+      startDate: "2999-01-09 10:00:00",
+      endDate: "2999-01-09 11:00:00",
       calendarName: "Work"
     )
   }

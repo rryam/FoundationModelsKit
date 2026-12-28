@@ -203,10 +203,19 @@ public struct ToolMutationExecutor: Sendable {
     resourceID: @escaping @Sendable (Value) -> String? = { _ in nil },
     operation: @escaping @Sendable () async throws -> Value
   ) async throws -> ToolMutationExecution<Value> {
-    let originalRequest = request
-    let request = history.begin(originalRequest)
+    try await execute(request, plain: request, resourceID: resourceID, operation: operation)
+  }
+
+  /// `plain` is `request` with only the new values, so that what the item is now does not hide a repeat.
+  func execute<Value: Sendable>(
+    _ request: ToolMutationRequest,
+    plain: ToolMutationRequest,
+    resourceID: @escaping @Sendable (Value) -> String?,
+    operation: @escaping @Sendable () async throws -> Value
+  ) async throws -> ToolMutationExecution<Value> {
+    let request = history.begin(request, plain: plain)
     var operationReceipt: ToolMutationReceipt?
-    defer { history.end(originalRequest, receipt: operationReceipt) }
+    defer { history.end(plain, receipt: operationReceipt) }
     let decision: ToolMutationDecision
 
     do {
